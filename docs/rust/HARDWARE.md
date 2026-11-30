@@ -91,6 +91,8 @@ issue #328에서 exclusive가 float32만 요청하던 것을 float32, int32, 32�
 | CABLE-B Input 2ch → CABLE-B Output 2ch | 3.23.0 | shared / shared | -26.02 dBFS | -inf | 0 | 1 |
 | CABLE-B Input 2ch → CABLE-B Output 2ch | 3.23.1 | exclusive packed int24 / exclusive packed int24 | -26.03 dBFS | -inf | 0 | 0 |
 
+int32를 받는 출력에서도 재생과 배수를 확인하려고 기본 출력이 아닌 Steam Streaming Speakers를 exclusive int32로 열어 1초를 재생했습니다(입력 CABLE-B Output, exclusive packed int24). 48000 프레임을 넣고 48000 프레임이 배수됐으며 underrun은 0입니다. 이 장치는 케이블에 이어져 있지 않아 레벨은 재지 않았습니다.
+
 `audio-io`의 하드웨어 테스트(`wasapi_session_virtual_cable`, `virtual_cable_honours_fixed_share_preferences`)는 `auto`와 `exclusive`에서 두 방향 모두 exclusive로 열렸고(오른쪽 -26.009 dBFS, 왼쪽 -inf), 서비스의 `recording_virtual_cable_end_to_end`는 878540 프레임을 녹음해 기본 스윕을 높은 신뢰도로 찾았습니다.
 
 ### exclusive 재생에서 고친 두 가지
