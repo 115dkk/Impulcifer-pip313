@@ -17,6 +17,9 @@
 
 use std::collections::VecDeque;
 
+pub mod sample_format;
+pub use sample_format::SampleFormat;
+
 use impulcifer_types::audio::{
     AudioBackend, AudioError, CancelToken, Direction, Endpoint, InputSession, OutputSession,
     PlaybackReport, ProbeResult, ShareMode, StreamSpec,
@@ -164,6 +167,7 @@ fn append_packet<S: PacketSource>(
     scratch: &mut [u8],
     pending: &mut VecDeque<f32>,
     channels: u16,
+    format: SampleFormat,
     diagnose_zeros: bool,
 ) -> Result<AppendedPacket, AudioError> {
     let header = source.read_packet(scratch)?;
@@ -172,7 +176,7 @@ fn append_packet<S: PacketSource>(
         .checked_mul(usize::from(channels))
         .ok_or_else(|| AudioError::Backend("capture packet size overflow".into()))?;
     let byte_count = sample_count
-        .checked_mul(size_of::<f32>())
+        .checked_mul(format.bytes())
         .ok_or_else(|| AudioError::Backend("capture packet size overflow".into()))?;
     if byte_count > scratch.len() {
         return Err(AudioError::Backend(format!(
@@ -184,18 +188,17 @@ fn append_packet<S: PacketSource>(
         pending.extend(std::iter::repeat_n(0.0, sample_count));
         (0, 0, header.frames)
     } else {
+        let first_sample = pending.len();
+        format.decode_into(&scratch[..byte_count], pending);
         let mut zero_runs = 0usize;
         let mut zero_frames = 0usize;
         if diagnose_zeros {
+            let channels = usize::from(channels);
             let mut in_zero_run = false;
-            for frame in
-                scratch[..byte_count].chunks_exact(size_of::<f32>() * usize::from(channels))
-            {
-                let all_zero = frame
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .all(|&b| f32::from_le_bytes(b).to_bits() & 0x7fff_ffff == 0);
+            for frame in 0..header.frames {
+                let all_zero = (0..channels).all(|channel| {
+                    pending[first_sample + frame * channels + channel].to_bits() & 0x7fff_ffff == 0
+                });
                 if all_zero {
                     zero_frames += 1;
                     if !in_zero_run {
@@ -207,13 +210,6 @@ fn append_packet<S: PacketSource>(
                 }
             }
         }
-        pending.extend(
-            scratch[..byte_count]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&b| f32::from_le_bytes(b)),
-        );
         (zero_runs, zero_frames, 0)
     };
     Ok(AppendedPacket {
@@ -265,9 +261,17 @@ impl CaptureQueue {
         source: &mut S,
         scratch: &mut [u8],
         channels: u16,
+        format: SampleFormat,
         diagnose_zeros: bool,
     ) -> Result<AppendedPacket, AudioError> {
-        let packet = append_packet(source, scratch, &mut self.pending, channels, diagnose_zeros)?;
+        let packet = append_packet(
+            source,
+            scratch,
+            &mut self.pending,
+            channels,
+            format,
+            diagnose_zeros,
+        )?;
         self.flags.silent |= packet.header.flags.silent;
         self.flags.discontinuity |= packet.header.flags.discontinuity;
         Ok(packet)
@@ -328,6 +332,18 @@ fn play_with_sink<S: SampleSink>(
             sink.wait()?;
             continue;
         }
+        if !started && mode == ShareMode::Exclusive {
+            // VB-Cable in exclusive mode drops the buffer written before Start
+            // and plays silence in its place, so the first 40 ms of the data
+            // never reached the capture side (issue #328). Prime the buffer
+            // with silence instead; the data follows one buffer later, which
+            // is the latency a shared stream has anyway.
+            sink.write_frames(&vec![0.0; capacity * channels], (capacity, padding))?;
+            sink.start()?;
+            started = true;
+            sink.wait()?;
+            continue;
+        }
         let frames = capacity.min(total_frames - submitted);
         let first = submitted * channels;
         let last = first + frames * channels;
@@ -342,6 +358,47 @@ fn play_with_sink<S: SampleSink>(
         if submitted < total_frames {
             sink.wait()?;
         }
+    }
+
+    if started && mode == ShareMode::Exclusive {
+        // An exclusive endpoint can hold its last period until the next one is
+        // written: VB-Cable kept one period of padding forever once the data ran
+        // out, so waiting for zero padding never returned (issue #328). Feed
+        // silence behind the data instead. The silence sits at the tail of the
+        // buffer, so the data has played once the padding is no larger than the
+        // silence written after the last data frame.
+        let mut silence = Vec::new();
+        let mut silence_frames = 0usize;
+        loop {
+            let (capacity, padding) = sink.buffer_snapshot()?;
+            if padding <= silence_frames {
+                break;
+            }
+            if cancel.is_cancelled() {
+                sink.stop()?;
+                return Ok(PlaybackReport {
+                    frames_submitted: submitted as u64,
+                    frames_drained: submitted.saturating_sub(padding - silence_frames) as u64,
+                    mode,
+                    underruns,
+                    cancelled: true,
+                });
+            }
+            if capacity > 0 {
+                silence.resize(capacity * channels, 0.0);
+                sink.write_frames(&silence, (capacity, padding))?;
+                silence_frames += capacity;
+            }
+            sink.wait()?;
+        }
+        sink.stop()?;
+        return Ok(PlaybackReport {
+            frames_submitted: submitted as u64,
+            frames_drained: submitted as u64,
+            mode,
+            underruns,
+            cancelled: false,
+        });
     }
 
     while started && sink.padding_frames()? > 0 {
@@ -478,7 +535,11 @@ mod windows_backend {
         }
     }
 
+    const AUDCLNT_E_DEVICE_INVALIDATED: u32 = 0x8889_0004;
     const AUDCLNT_E_UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
+    const AUDCLNT_E_DEVICE_IN_USE: u32 = 0x8889_000A;
+    const AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED: u32 = 0x8889_000E;
+    const AUDCLNT_E_SERVICE_NOT_RUNNING: u32 = 0x8889_0010;
     const TRACE_ENV: &str = "IMPULCIFER_PA05_TRACE_PREFIX";
     static TRACE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -862,11 +923,15 @@ mod windows_backend {
         }
     }
 
-    fn requested_format(spec: StreamSpec) -> WaveFormat {
+    fn requested_format(spec: StreamSpec, format: SampleFormat) -> WaveFormat {
         WaveFormat::new(
-            32,
-            32,
-            &SampleType::Float,
+            usize::from(format.container_bits()),
+            usize::from(format.valid_bits()),
+            if format.is_float() {
+                &SampleType::Float
+            } else {
+                &SampleType::Int
+            },
             spec.sample_rate as usize,
             usize::from(spec.channels),
             None,
@@ -937,7 +1002,7 @@ mod windows_backend {
         }
     }
 
-    /// The exclusive-mode candidate that IsFormatSupported accepted.
+    /// Layout variant for one exclusive-mode sample format candidate.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum ExclusiveCandidate {
         /// The requested WAVEFORMATEXTENSIBLE as given.
@@ -949,90 +1014,187 @@ mod windows_backend {
     }
 
     impl ExclusiveCandidate {
-        fn describe(self) -> String {
+        fn describe(self, format: SampleFormat) -> String {
+            let format = format.name();
             match self {
-                Self::Verbatim => "exclusive float32 format accepted verbatim".to_string(),
+                Self::Verbatim => {
+                    format!("exclusive {format} format accepted verbatim")
+                }
                 Self::PlainWaveFormatEx => {
-                    "exclusive float32 format accepted as a plain WAVEFORMATEX (cbSize 0)"
-                        .to_string()
+                    format!("exclusive {format} format accepted as a plain WAVEFORMATEX (cbSize 0)")
                 }
                 Self::ChannelMask(mask) => {
-                    format!("exclusive float32 format accepted with channel mask {mask:#x}")
+                    format!("exclusive {format} format accepted with channel mask {mask:#x}")
+                }
+            }
+        }
+
+        fn label(self, format: SampleFormat) -> String {
+            let format = format.name();
+            match self {
+                Self::Verbatim => format!("exclusive {format} format verbatim"),
+                Self::PlainWaveFormatEx => {
+                    format!("exclusive {format} format as a plain WAVEFORMATEX (cbSize 0)")
+                }
+                Self::ChannelMask(mask) => {
+                    format!("exclusive {format} format with channel mask {mask:#x}")
                 }
             }
         }
     }
 
-    /// Outcome of the exclusive-mode format search. A query that failed for a
-    /// reason other than the format (device invalidated, audio service down)
-    /// is an `Err`, never one of these.
-    enum ExclusiveSearch {
-        Accepted(WaveFormat, ExclusiveCandidate),
-        /// IsFormatSupported refused every candidate as a format.
-        Refused,
+    struct ExclusiveFormatCandidate {
+        wave_format: WaveFormat,
+        sample_format: SampleFormat,
+        layout: ExclusiveCandidate,
     }
 
-    const EXCLUSIVE_REFUSED_DETAIL: &str = "exclusive float32 format rejected: IsFormatSupported refused every candidate (verbatim, plain WAVEFORMATEX for mono and stereo, each channel mask)";
+    fn exclusive_candidates(spec: StreamSpec) -> Vec<ExclusiveFormatCandidate> {
+        let mut candidates = Vec::new();
+        for sample_format in SampleFormat::EXCLUSIVE_ORDER {
+            let requested = requested_format(spec, sample_format);
+            candidates.push(ExclusiveFormatCandidate {
+                wave_format: requested.clone(),
+                sample_format,
+                layout: ExclusiveCandidate::Verbatim,
+            });
+            // wasapi 0.25 refuses ambiguous 24-bit layouts as WAVEFORMATEX.
+            if spec.channels <= 2
+                && let Ok(plain) = requested.to_waveformatex()
+            {
+                candidates.push(ExclusiveFormatCandidate {
+                    wave_format: plain,
+                    sample_format,
+                    layout: ExclusiveCandidate::PlainWaveFormatEx,
+                });
+            }
+            for mask in wasapi::make_channelmasks(usize::from(spec.channels)) {
+                if mask == requested.get_dwchannelmask() {
+                    continue;
+                }
+                candidates.push(ExclusiveFormatCandidate {
+                    wave_format: WaveFormat::new(
+                        usize::from(sample_format.container_bits()),
+                        usize::from(sample_format.valid_bits()),
+                        if sample_format.is_float() {
+                            &SampleType::Float
+                        } else {
+                            &SampleType::Int
+                        },
+                        spec.sample_rate as usize,
+                        usize::from(spec.channels),
+                        Some(mask),
+                    ),
+                    sample_format,
+                    layout: ExclusiveCandidate::ChannelMask(mask),
+                });
+            }
+        }
+        candidates
+    }
 
-    /// Runs the candidates wasapi's `is_supported_exclusive_with_quirks` tries
-    /// (verbatim, plain WAVEFORMATEX for mono and stereo, then each channel
-    /// mask), but keeps every HRESULT that is not a format refusal as an error.
-    /// The upstream helper folds a device that vanished mid-query into
-    /// UnsupportedFormat, which would read as a permanent refusal in the open
-    /// path and as a wrong diagnostic in the probe.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ExclusiveFailureClass {
+        FormatRefusal,
+        ExclusiveUnavailable,
+        DeviceGone,
+        Candidate,
+    }
+
+    fn classify_exclusive_error(error: &wasapi::WasapiError) -> ExclusiveFailureClass {
+        match error {
+            wasapi::WasapiError::UnsupportedFormat => ExclusiveFailureClass::FormatRefusal,
+            wasapi::WasapiError::Windows(error) => match error.code().0 as u32 {
+                AUDCLNT_E_UNSUPPORTED_FORMAT => ExclusiveFailureClass::FormatRefusal,
+                AUDCLNT_E_DEVICE_IN_USE | AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => {
+                    ExclusiveFailureClass::ExclusiveUnavailable
+                }
+                AUDCLNT_E_DEVICE_INVALIDATED | AUDCLNT_E_SERVICE_NOT_RUNNING => {
+                    ExclusiveFailureClass::DeviceGone
+                }
+                _ => ExclusiveFailureClass::Candidate,
+            },
+            _ => ExclusiveFailureClass::Candidate,
+        }
+    }
+
+    /// Outcome of the exclusive-mode query-only search used by `probe`.
+    enum ExclusiveSearch {
+        Accepted {
+            sample_format: SampleFormat,
+            candidate: ExclusiveCandidate,
+        },
+        Refused(Vec<String>),
+    }
+
+    const EXCLUSIVE_REFUSED_DETAIL: &str = "exclusive format rejected: IsFormatSupported refused every candidate (float32, int32, int24 in 32-bit container, packed int24, int16; each verbatim, as a plain WAVEFORMATEX for mono and stereo, and with each channel mask)";
+
+    fn exclusive_refused_detail(candidate_failures: &[String]) -> String {
+        if candidate_failures.is_empty() {
+            EXCLUSIVE_REFUSED_DETAIL.to_string()
+        } else {
+            format!(
+                "{EXCLUSIVE_REFUSED_DETAIL}; candidate query errors: {}",
+                candidate_failures.join("; ")
+            )
+        }
+    }
+
+    /// Query-only exclusive search. Opening uses the same candidate generator but
+    /// performs Initialize after each accepted query on a fresh audio client.
     fn search_exclusive_format(
         client: &AudioClient,
-        requested: &WaveFormat,
+        spec: StreamSpec,
     ) -> Result<ExclusiveSearch, AudioError> {
-        let query =
-            |format: &WaveFormat| match client.is_supported(format, &WasapiShareMode::Exclusive) {
-                Ok(_) => Ok(true),
-                Err(wasapi::WasapiError::Windows(e))
-                    if e.code().0 as u32 == AUDCLNT_E_UNSUPPORTED_FORMAT =>
-                {
-                    Ok(false)
+        let mut candidate_failures = Vec::new();
+        for candidate in exclusive_candidates(spec) {
+            match client.is_supported(&candidate.wave_format, &WasapiShareMode::Exclusive) {
+                Ok(_) => {
+                    if !carries_spec(&candidate.wave_format, spec, candidate.sample_format) {
+                        candidate_failures.push(format!(
+                            "{}: accepted descriptor does not carry the requested format",
+                            candidate.layout.label(candidate.sample_format)
+                        ));
+                        continue;
+                    }
+                    return Ok(ExclusiveSearch::Accepted {
+                        sample_format: candidate.sample_format,
+                        candidate: candidate.layout,
+                    });
                 }
-                Err(wasapi::WasapiError::UnsupportedFormat) => Ok(false),
-                Err(e) => Err(backend_error("exclusive format query", e)),
-            };
-        if query(requested)? {
-            return Ok(ExclusiveSearch::Accepted(
-                requested.clone(),
-                ExclusiveCandidate::Verbatim,
-            ));
-        }
-        // wasapi 0.25 declines to describe an ambiguous format (24-bit) as a
-        // plain WAVEFORMATEX. That candidate is then skipped, as upstream does;
-        // it never happens for the float32 32/32 transport requested here.
-        if requested.get_nchannels() <= 2
-            && let Ok(plain) = requested.to_waveformatex()
-            && query(&plain)?
-        {
-            return Ok(ExclusiveSearch::Accepted(
-                plain,
-                ExclusiveCandidate::PlainWaveFormatEx,
-            ));
-        }
-        for mask in wasapi::make_channelmasks(requested.get_nchannels() as usize) {
-            if mask == requested.get_dwchannelmask() {
-                continue;
-            }
-            let candidate = WaveFormat::new(
-                32,
-                32,
-                &SampleType::Float,
-                requested.get_samplespersec() as usize,
-                requested.get_nchannels() as usize,
-                Some(mask),
-            );
-            if query(&candidate)? {
-                return Ok(ExclusiveSearch::Accepted(
-                    candidate,
-                    ExclusiveCandidate::ChannelMask(mask),
-                ));
+                Err(error) => match classify_exclusive_error(&error) {
+                    ExclusiveFailureClass::FormatRefusal => {}
+                    ExclusiveFailureClass::ExclusiveUnavailable => {
+                        return Err(AudioError::ExclusiveUnavailable(format!(
+                            "{}: {error}",
+                            candidate.layout.label(candidate.sample_format)
+                        )));
+                    }
+                    ExclusiveFailureClass::DeviceGone => {
+                        return Err(backend_error("exclusive format query", error));
+                    }
+                    ExclusiveFailureClass::Candidate => candidate_failures.push(format!(
+                        "{}: {error}",
+                        candidate.layout.label(candidate.sample_format)
+                    )),
+                },
             }
         }
-        Ok(ExclusiveSearch::Refused)
+        Ok(ExclusiveSearch::Refused(candidate_failures))
+    }
+
+    /// Whether an accepted candidate still carries the requested stream layout.
+    fn carries_spec(format: &WaveFormat, spec: StreamSpec, sample_format: SampleFormat) -> bool {
+        let sample_type = if sample_format.is_float() {
+            SampleType::Float
+        } else {
+            SampleType::Int
+        };
+        format.get_samplespersec() == spec.sample_rate
+            && format.get_nchannels() == spec.channels
+            && format.get_subformat().ok() == Some(sample_type)
+            && format.get_bitspersample() == sample_format.container_bits()
+            && format.get_validbitspersample() == sample_format.valid_bits()
     }
 
     #[cfg(test)]
@@ -1042,46 +1204,20 @@ mod windows_backend {
         #[test]
         fn exclusive_probe_detail_names_the_accepted_candidate() {
             assert_eq!(
-                ExclusiveCandidate::Verbatim.describe(),
-                "exclusive float32 format accepted verbatim"
+                ExclusiveCandidate::Verbatim.describe(SampleFormat::Int24),
+                "exclusive packed int24 format accepted verbatim"
             );
             assert!(
                 ExclusiveCandidate::PlainWaveFormatEx
-                    .describe()
+                    .describe(SampleFormat::Int16)
                     .contains("plain WAVEFORMATEX")
             );
             assert_eq!(
-                ExclusiveCandidate::ChannelMask(0x3f).describe(),
-                "exclusive float32 format accepted with channel mask 0x3f"
+                ExclusiveCandidate::ChannelMask(0x3f).describe(SampleFormat::Int24In32),
+                "exclusive int24 in 32-bit container format accepted with channel mask 0x3f"
             );
-            assert!(EXCLUSIVE_REFUSED_DETAIL.starts_with("exclusive float32 format rejected: "));
+            assert!(EXCLUSIVE_REFUSED_DETAIL.starts_with("exclusive format rejected: "));
         }
-    }
-
-    fn accepted_format(
-        client: &AudioClient,
-        requested: &WaveFormat,
-        mode: ShareMode,
-    ) -> Result<WaveFormat, AudioError> {
-        match mode {
-            ShareMode::Exclusive => match search_exclusive_format(client, requested)? {
-                ExclusiveSearch::Accepted(format, _) => Ok(format),
-                ExclusiveSearch::Refused => Err(unsupported(
-                    "exclusive 32-bit float format rejected",
-                    wasapi::WasapiError::UnsupportedFormat,
-                )),
-            },
-            // Initialize is authoritative for AUTOCONVERTPCM. An ignored
-            // IsFormatSupported query adds a COM round trip to every open.
-            ShareMode::SharedAutoConvert => Ok(requested.clone()),
-        }
-    }
-
-    /// Whether a format the device accepted still moves `spec` as float32 samples.
-    fn carries_spec_as_float32(format: &WaveFormat, spec: StreamSpec) -> bool {
-        format.get_samplespersec() == spec.sample_rate
-            && format.get_nchannels() == spec.channels
-            && format.get_subformat().ok() == Some(SampleType::Float)
     }
 
     #[cfg(test)]
@@ -1090,90 +1226,67 @@ mod windows_backend {
 
         #[test]
         fn waveformatex_fallback_still_carries_float32() {
-            // accepted_format retries one and two channels as a plain WAVEFORMATEX.
-            // wasapi 0.24 zeroed SubFormat in that copy, so get_subformat failed and
-            // the open refused a format the driver had just accepted. 0.25 keeps it.
+            // The plain WAVEFORMATEX copy must preserve the fields used to validate
+            // both float32 and unambiguous integer candidates.
             for channels in [1, 2] {
                 let spec = StreamSpec {
                     sample_rate: 48_000,
                     channels,
                 };
-                let plain = requested_format(spec).to_waveformatex().unwrap();
-                assert!(carries_spec_as_float32(&plain, spec), "{channels} ch");
+                for sample_format in [SampleFormat::Float32, SampleFormat::Int16] {
+                    let plain = requested_format(spec, sample_format)
+                        .to_waveformatex()
+                        .unwrap();
+                    assert!(carries_spec(&plain, spec, sample_format), "{channels} ch");
+                }
             }
         }
 
         #[test]
-        fn float32_check_rejects_another_rate_or_channel_count() {
+        fn format_check_rejects_another_rate_channel_count_or_sample_layout() {
             let spec = StreamSpec {
                 sample_rate: 48_000,
                 channels: 2,
             };
-            assert!(carries_spec_as_float32(&requested_format(spec), spec));
+            assert!(carries_spec(
+                &requested_format(spec, SampleFormat::Float32),
+                spec,
+                SampleFormat::Float32
+            ));
             let other_rate = StreamSpec {
                 sample_rate: 44_100,
                 ..spec
             };
-            assert!(!carries_spec_as_float32(
-                &requested_format(other_rate),
-                spec
+            assert!(!carries_spec(
+                &requested_format(other_rate, SampleFormat::Float32),
+                spec,
+                SampleFormat::Float32
             ));
             let other_channels = StreamSpec {
                 channels: 1,
                 ..spec
             };
-            assert!(!carries_spec_as_float32(
-                &requested_format(other_channels),
-                spec
+            assert!(!carries_spec(
+                &requested_format(other_channels, SampleFormat::Float32),
+                spec,
+                SampleFormat::Float32
+            ));
+            assert!(!carries_spec(
+                &requested_format(spec, SampleFormat::Int32),
+                spec,
+                SampleFormat::Float32
             ));
         }
     }
 
-    fn initialize_audio_client(
-        device: &Device,
+    fn trace_negotiated_buffer(
+        client: &AudioClient,
         direction: Direction,
         spec: StreamSpec,
         mode: ShareMode,
+        format: SampleFormat,
         trace: Option<&TraceHandle>,
-    ) -> Result<(AudioClient, WaveFormat), AudioError> {
-        validate_spec(spec)?;
-        let mut client = trace_stage(trace, "get_iaudioclient", || {
-            device
-                .get_iaudioclient()
-                .map_err(|err| backend_error("failed to create WASAPI audio client", err))
-        })?;
-        if mode == ShareMode::SharedAutoConvert {
-            trace_stage(trace, "mixformat_validation", || {
-                let mix = client
-                    .get_mixformat()
-                    .map_err(|err| backend_error("failed to read endpoint mix format", err))?;
-                validate_shared_channels(spec.channels, mix.get_nchannels())
-            })?;
-        }
-        let requested = requested_format(spec);
-        let accepted = accepted_format(&client, &requested, mode)?;
-        if !carries_spec_as_float32(&accepted, spec) {
-            return Err(AudioError::UnsupportedFormat(format!(
-                "device did not accept requested {} Hz, {} channel, float32 transport verbatim",
-                spec.sample_rate, spec.channels
-            )));
-        }
-        let stream_mode = stream_mode(&client, &accepted, mode, trace)?;
-        trace_stage(trace, "initialize_client", || {
-            client
-                .initialize_client(&accepted, &wasapi_direction(direction), &stream_mode)
-                .map_err(|err| match err {
-                    wasapi::WasapiError::Windows(ref e)
-                        if e.code().0 as u32 == AUDCLNT_E_UNSUPPORTED_FORMAT =>
-                    {
-                        unsupported("WASAPI stream initialization rejected the format", err)
-                    }
-                    wasapi::WasapiError::UnsupportedFormat => {
-                        unsupported("WASAPI stream initialization rejected the format", err)
-                    }
-                    _ => backend_error("WASAPI stream initialization", err),
-                })
-        })?;
+    ) -> Result<(), AudioError> {
         if let Some(trace) = trace {
             let frames = client
                 .get_buffer_size()
@@ -1183,13 +1296,189 @@ mod windows_backend {
                 event: "negotiated_buffer",
                 buffer_size: Some(frames as usize),
                 detail: format!(
-                    "direction={direction:?} rate={} channels={} format=float32 mode={mode:?}",
-                    spec.sample_rate, spec.channels
+                    "direction={direction:?} rate={} channels={} format={} mode={mode:?}",
+                    spec.sample_rate,
+                    spec.channels,
+                    format.name()
                 ),
                 ..TraceRecord::default()
             });
         }
-        Ok((client, accepted))
+        Ok(())
+    }
+
+    fn initialize_candidate(
+        client: &mut AudioClient,
+        format: &WaveFormat,
+        direction: Direction,
+        stream_mode: &StreamMode,
+        trace: Option<&TraceHandle>,
+    ) -> Result<(), wasapi::WasapiError> {
+        let started = Instant::now();
+        let result = client.initialize_client(format, &wasapi_direction(direction), stream_mode);
+        if let Some(trace) = trace {
+            trace.record(TraceRecord {
+                category: "open",
+                event: "initialize_client",
+                duration_us: started.elapsed().as_micros(),
+                detail: if result.is_ok() { "ok" } else { "error" }.into(),
+                ..TraceRecord::default()
+            });
+        }
+        result
+    }
+
+    fn initialize_exclusive_audio_client(
+        device: &Device,
+        direction: Direction,
+        spec: StreamSpec,
+        trace: Option<&TraceHandle>,
+    ) -> Result<(AudioClient, WaveFormat, SampleFormat), AudioError> {
+        let query_client = trace_stage(trace, "get_iaudioclient", || {
+            device
+                .get_iaudioclient()
+                .map_err(|err| backend_error("failed to create WASAPI query client", err))
+        })?;
+        let mut candidate_failures = Vec::new();
+        let mut initialize_refusals = Vec::new();
+        for candidate in exclusive_candidates(spec) {
+            match query_client.is_supported(&candidate.wave_format, &WasapiShareMode::Exclusive) {
+                Ok(_) => {}
+                Err(error) => match classify_exclusive_error(&error) {
+                    ExclusiveFailureClass::FormatRefusal => continue,
+                    ExclusiveFailureClass::ExclusiveUnavailable => {
+                        return Err(AudioError::ExclusiveUnavailable(format!(
+                            "{}: {error}",
+                            candidate.layout.label(candidate.sample_format)
+                        )));
+                    }
+                    ExclusiveFailureClass::DeviceGone => {
+                        return Err(backend_error("exclusive format query", error));
+                    }
+                    ExclusiveFailureClass::Candidate => {
+                        candidate_failures.push(format!(
+                            "{}: {error}",
+                            candidate.layout.label(candidate.sample_format)
+                        ));
+                        continue;
+                    }
+                },
+            }
+            if !carries_spec(&candidate.wave_format, spec, candidate.sample_format) {
+                candidate_failures.push(format!(
+                    "{}: accepted descriptor does not carry the requested format",
+                    candidate.layout.label(candidate.sample_format)
+                ));
+                continue;
+            }
+            // Initialize failure poisons an IAudioClient, so every attempt gets a fresh one.
+            let mut client = trace_stage(trace, "get_iaudioclient", || {
+                device
+                    .get_iaudioclient()
+                    .map_err(|err| backend_error("failed to create WASAPI audio client", err))
+            })?;
+            let stream_mode =
+                stream_mode(&client, &candidate.wave_format, ShareMode::Exclusive, trace)?;
+            match initialize_candidate(
+                &mut client,
+                &candidate.wave_format,
+                direction,
+                &stream_mode,
+                trace,
+            ) {
+                Ok(()) => {
+                    trace_negotiated_buffer(
+                        &client,
+                        direction,
+                        spec,
+                        ShareMode::Exclusive,
+                        candidate.sample_format,
+                        trace,
+                    )?;
+                    return Ok((client, candidate.wave_format, candidate.sample_format));
+                }
+                Err(error) => match classify_exclusive_error(&error) {
+                    ExclusiveFailureClass::FormatRefusal => {
+                        initialize_refusals.push(candidate.layout.label(candidate.sample_format))
+                    }
+                    ExclusiveFailureClass::ExclusiveUnavailable => {
+                        return Err(AudioError::ExclusiveUnavailable(format!(
+                            "{}: {error}",
+                            candidate.layout.label(candidate.sample_format)
+                        )));
+                    }
+                    ExclusiveFailureClass::DeviceGone => {
+                        return Err(backend_error("WASAPI stream initialization", error));
+                    }
+                    ExclusiveFailureClass::Candidate => candidate_failures.push(format!(
+                        "{}: {error}",
+                        candidate.layout.label(candidate.sample_format)
+                    )),
+                },
+            }
+        }
+        if !candidate_failures.is_empty() {
+            return Err(AudioError::ExclusiveUnavailable(
+                candidate_failures.join("; "),
+            ));
+        }
+        let mut detail = EXCLUSIVE_REFUSED_DETAIL.to_string();
+        if !initialize_refusals.is_empty() {
+            detail.push_str("; Initialize refused ");
+            detail.push_str(&initialize_refusals.join(", "));
+        }
+        Err(AudioError::UnsupportedFormat(detail))
+    }
+
+    fn initialize_audio_client(
+        device: &Device,
+        direction: Direction,
+        spec: StreamSpec,
+        mode: ShareMode,
+        trace: Option<&TraceHandle>,
+    ) -> Result<(AudioClient, WaveFormat, SampleFormat), AudioError> {
+        validate_spec(spec)?;
+        if mode == ShareMode::Exclusive {
+            return initialize_exclusive_audio_client(device, direction, spec, trace);
+        }
+
+        let mut client = trace_stage(trace, "get_iaudioclient", || {
+            device
+                .get_iaudioclient()
+                .map_err(|err| backend_error("failed to create WASAPI audio client", err))
+        })?;
+        trace_stage(trace, "mixformat_validation", || {
+            let mix = client
+                .get_mixformat()
+                .map_err(|err| backend_error("failed to read endpoint mix format", err))?;
+            validate_shared_channels(spec.channels, mix.get_nchannels())
+        })?;
+        let sample_format = SampleFormat::Float32;
+        let format = requested_format(spec, sample_format);
+        if !carries_spec(&format, spec, sample_format) {
+            return Err(AudioError::UnsupportedFormat(format!(
+                "device did not accept requested {} Hz, {} channel, float32 transport verbatim",
+                spec.sample_rate, spec.channels
+            )));
+        }
+        let stream_mode = stream_mode(&client, &format, mode, trace)?;
+        trace_stage(trace, "initialize_client", || {
+            client
+                .initialize_client(&format, &wasapi_direction(direction), &stream_mode)
+                .map_err(|err| match err {
+                    wasapi::WasapiError::Windows(ref error)
+                        if error.code().0 as u32 == AUDCLNT_E_UNSUPPORTED_FORMAT =>
+                    {
+                        unsupported("WASAPI stream initialization rejected the format", err)
+                    }
+                    wasapi::WasapiError::UnsupportedFormat => {
+                        unsupported("WASAPI stream initialization rejected the format", err)
+                    }
+                    _ => backend_error("WASAPI stream initialization", err),
+                })
+        })?;
+        trace_negotiated_buffer(&client, direction, spec, mode, sample_format, trace)?;
+        Ok((client, format, sample_format))
     }
 
     fn enumerate_direction(
@@ -1276,18 +1565,21 @@ mod windows_backend {
             let client = device
                 .get_iaudioclient()
                 .map_err(|err| backend_error("failed to create WASAPI audio client", err))?;
-            let format = requested_format(spec);
+            let shared_format = requested_format(spec, SampleFormat::Float32);
             let (supported, detail) = match mode {
-                // A query that fails for a reason other than the format (the
-                // device vanished mid-probe) surfaces as the probe's error, as
-                // `mix_format` and `get_iaudioclient` failures do above; it is
-                // not a refusal and must not be reported as one.
-                ShareMode::Exclusive => match search_exclusive_format(&client, &format)? {
-                    ExclusiveSearch::Accepted(_, candidate) => (true, candidate.describe()),
-                    ExclusiveSearch::Refused => (false, EXCLUSIVE_REFUSED_DETAIL.to_string()),
+                // Exclusive probing is query-only: it does not seize each device in
+                // the matrix by calling Initialize.
+                ShareMode::Exclusive => match search_exclusive_format(&client, spec)? {
+                    ExclusiveSearch::Accepted {
+                        sample_format,
+                        candidate,
+                    } => (true, candidate.describe(sample_format)),
+                    ExclusiveSearch::Refused(candidate_failures) => {
+                        (false, exclusive_refused_detail(&candidate_failures))
+                    }
                 },
                 ShareMode::SharedAutoConvert => {
-                    match client.is_supported(&format, &WasapiShareMode::Shared) {
+                    match client.is_supported(&shared_format, &WasapiShareMode::Shared) {
                         Ok(None) => (
                             true,
                             "shared float32 format is native; auto-convert enabled".into(),
@@ -1315,7 +1607,7 @@ mod windows_backend {
                                 buffer_duration_hns: shared_buffer_duration(&trial, None)?,
                             };
                             match trial.initialize_client(
-                                &format,
+                                &shared_format,
                                 &wasapi_direction(direction),
                                 &stream_mode,
                             ) {
@@ -1379,7 +1671,7 @@ mod windows_backend {
             let com = ComGuard::initialize(trace.as_ref())?;
             let enumerator = EnumeratorLease::acquire(trace.as_ref())?;
             let device = enumerator.get_device(endpoint, Direction::Output, trace.as_ref())?;
-            let (client, _) =
+            let (client, _, sample_format) =
                 initialize_audio_client(&device, Direction::Output, spec, mode, trace.as_ref())?;
             trace_stage(trace.as_ref(), "device_release", || {
                 drop(device);
@@ -1405,10 +1697,12 @@ mod windows_backend {
             } else {
                 None
             };
+            let scratch_capacity = buffer_frames
+                .checked_mul(usize::from(spec.channels))
+                .and_then(|samples| samples.checked_mul(sample_format.bytes()))
+                .ok_or_else(|| AudioError::Backend("render buffer size overflow".into()))?;
             let scratch = trace_stage(trace.as_ref(), "allocation", || {
-                Ok(Vec::with_capacity(
-                    buffer_frames * usize::from(spec.channels) * 4,
-                ))
+                Ok(Vec::with_capacity(scratch_capacity))
             })?;
             let realtime = RealtimeGuard::acquire(buffer_frames, spec.sample_rate, trace.as_ref())?;
             Ok(WasapiOutputSession {
@@ -1419,6 +1713,7 @@ mod windows_backend {
                 buffer_frames,
                 spec,
                 mode,
+                sample_format,
                 trace,
                 _enumerator: enumerator,
                 _com: com,
@@ -1441,7 +1736,7 @@ mod windows_backend {
             let com = ComGuard::initialize(trace.as_ref())?;
             let enumerator = EnumeratorLease::acquire(trace.as_ref())?;
             let device = enumerator.get_device(endpoint, Direction::Input, trace.as_ref())?;
-            let (client, _) =
+            let (client, _, sample_format) =
                 initialize_audio_client(&device, Direction::Input, spec, mode, trace.as_ref())?;
             trace_stage(trace.as_ref(), "device_release", || {
                 drop(device);
@@ -1458,9 +1753,11 @@ mod windows_backend {
                     .map(|frames| frames as usize)
                     .map_err(|err| backend_error("failed to get WASAPI capture buffer size", err))
             })?;
-            let scratch_len = buffer_frames
+            let buffer_samples = buffer_frames
                 .checked_mul(usize::from(spec.channels))
-                .and_then(|samples| samples.checked_mul(size_of::<f32>()))
+                .ok_or_else(|| AudioError::Backend("capture buffer size overflow".into()))?;
+            let scratch_len = buffer_samples
+                .checked_mul(sample_format.bytes())
                 .ok_or_else(|| AudioError::Backend("capture buffer size overflow".into()))?;
             let event = if mode == ShareMode::SharedAutoConvert {
                 Some(trace_stage(trace.as_ref(), "event_creation", || {
@@ -1475,9 +1772,7 @@ mod windows_backend {
                 Ok((
                     vec![0; scratch_len],
                     CaptureQueue {
-                        pending: VecDeque::with_capacity(
-                            buffer_frames * usize::from(spec.channels),
-                        ),
+                        pending: VecDeque::with_capacity(buffer_samples),
                         flags: PacketFlags::default(),
                     },
                 ))
@@ -1488,6 +1783,8 @@ mod windows_backend {
                 capture: TracedDrop::new(capture, "capture_service_release", trace.as_ref()),
                 client: TracedDrop::new(client, "audio_client_release", trace.as_ref()),
                 spec,
+                sample_format,
+                buffer_samples,
                 scratch,
                 queue,
                 started: false,
@@ -1513,11 +1810,18 @@ mod windows_backend {
         buffer_frames: usize,
         spec: StreamSpec,
         mode: ShareMode,
+        sample_format: SampleFormat,
         trace: Option<TraceHandle>,
         _enumerator: EnumeratorLease,
         _com: ComGuard,
         _realtime: Rc<RealtimeGuard>,
         _trace_owner: TraceOwner,
+    }
+
+    impl WasapiOutputSession {
+        pub fn sample_format(&self) -> SampleFormat {
+            self.sample_format
+        }
     }
 
     struct WasapiSink<'a> {
@@ -1527,6 +1831,7 @@ mod windows_backend {
         client: &'a AudioClient,
         buffer_frames: usize,
         channels: usize,
+        sample_format: SampleFormat,
         submitted_frames: u64,
         write_ordinal: u64,
         trace: Option<&'a TraceHandle>,
@@ -1602,8 +1907,7 @@ mod windows_backend {
                 )));
             }
             self.scratch.clear();
-            self.scratch
-                .extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+            self.sample_format.encode_into(samples, self.scratch);
             // Fingerprint the exact scratch slice, not the source or a reconstructed
             // payload. The safe wrapper copies and releases all requested frames on
             // Ok; on Err it does not expose which COM call failed or an actual count.
@@ -1686,6 +1990,7 @@ mod windows_backend {
                 client: &self.client,
                 buffer_frames: self.buffer_frames,
                 channels: usize::from(self.spec.channels),
+                sample_format: self.sample_format,
                 submitted_frames: 0,
                 write_ordinal: 0,
                 trace: self.trace.as_ref(),
@@ -1727,6 +2032,8 @@ mod windows_backend {
         capture: TracedDrop<AudioCaptureClient>,
         client: TracedDrop<AudioClient>,
         spec: StreamSpec,
+        sample_format: SampleFormat,
+        buffer_samples: usize,
         scratch: Vec<u8>,
         queue: CaptureQueue,
         started: bool,
@@ -1745,6 +2052,10 @@ mod windows_backend {
     impl WasapiInputSession {
         pub fn capture_stats(&self) -> CaptureStats {
             self.stats
+        }
+
+        pub fn sample_format(&self) -> SampleFormat {
+            self.sample_format
         }
 
         fn packet_ready(&self) -> Result<bool, AudioError> {
@@ -1832,7 +2143,7 @@ mod windows_backend {
                 }
                 // Bound backlog to two endpoint buffers. A caller that cannot
                 // keep up gets an explicit failure, never silently dropped data.
-                if self.queue.pending.len() > self.scratch.len() / size_of::<f32>() {
+                if self.queue.pending.len() > self.buffer_samples {
                     return Err(AudioError::Backend(
                         "capture backlog exceeded endpoint buffer".into(),
                     ));
@@ -1845,6 +2156,7 @@ mod windows_backend {
                     &mut source,
                     &mut self.scratch,
                     self.spec.channels,
+                    self.sample_format,
                     self.trace.is_some(),
                 )?;
                 let initial_discontinuity = packet.header.flags.discontinuity
@@ -2011,6 +2323,8 @@ mod tests {
 
     struct FakePacket {
         bytes: Vec<u8>,
+        channels: u16,
+        format: SampleFormat,
         flags: PacketFlags,
     }
 
@@ -2018,7 +2332,7 @@ mod tests {
         fn read_packet(&mut self, scratch: &mut [u8]) -> Result<PacketHeader, AudioError> {
             scratch[..self.bytes.len()].copy_from_slice(&self.bytes);
             Ok(PacketHeader {
-                frames: self.bytes.len() / size_of::<f32>(),
+                frames: self.bytes.len() / (self.format.bytes() * usize::from(self.channels)),
                 flags: self.flags,
                 index: 0,
                 timestamp: 0,
@@ -2062,11 +2376,13 @@ mod tests {
         assert!(!queue.flags.discontinuity);
         let mut source = FakePacket {
             bytes: f32_to_bytes(&values),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags::default(),
         };
         let mut scratch = [0; 24];
         queue
-            .push_packet(&mut source, &mut scratch, 1, true)
+            .push_packet(&mut source, &mut scratch, 1, SampleFormat::Float32, true)
             .unwrap();
         assert_eq!(queue.pending.capacity(), capacity);
         assert_eq!(
@@ -2147,6 +2463,8 @@ mod tests {
     fn silent_packet_is_zero_filled() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.75, -0.5, 1.0, 0.25]),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags {
                 silent: true,
                 discontinuity: false,
@@ -2154,7 +2472,15 @@ mod tests {
         };
         let mut scratch = vec![0; source.bytes.len()];
         let mut pending = VecDeque::new();
-        let report = append_packet(&mut source, &mut scratch, &mut pending, 1, true).unwrap();
+        let report = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Float32,
+            true,
+        )
+        .unwrap();
         assert!(report.header.flags.silent);
         assert_eq!(pending, VecDeque::from(vec![0.0; 4]));
     }
@@ -2163,6 +2489,8 @@ mod tests {
     fn discontinuity_flag_is_reported() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.0, 0.0]),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags {
                 silent: false,
                 discontinuity: true,
@@ -2170,7 +2498,15 @@ mod tests {
         };
         let mut scratch = vec![0; source.bytes.len()];
         let mut pending = VecDeque::new();
-        let report = append_packet(&mut source, &mut scratch, &mut pending, 1, true).unwrap();
+        let report = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Float32,
+            true,
+        )
+        .unwrap();
         assert!(report.header.flags.discontinuity);
     }
 
@@ -2178,6 +2514,8 @@ mod tests {
     fn pending_packet_keeps_silent_flag_across_reads() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.1, 0.2, 0.3, 0.4]),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags {
                 silent: true,
                 discontinuity: false,
@@ -2186,7 +2524,7 @@ mod tests {
         let mut scratch = vec![0; source.bytes.len()];
         let mut queue = CaptureQueue::default();
         queue
-            .push_packet(&mut source, &mut scratch, 1, true)
+            .push_packet(&mut source, &mut scratch, 1, SampleFormat::Float32, true)
             .unwrap();
 
         let mut dst = [1.0f32; 2];
@@ -2220,6 +2558,8 @@ mod tests {
     fn appended_packet_keeps_header_and_counts_raw_zeros() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.0, 0.25, 0.0]),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags {
                 silent: false,
                 discontinuity: true,
@@ -2227,7 +2567,15 @@ mod tests {
         };
         let mut scratch = vec![0; source.bytes.len()];
         let mut pending = VecDeque::new();
-        let packet = append_packet(&mut source, &mut scratch, &mut pending, 1, true).unwrap();
+        let packet = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Float32,
+            true,
+        )
+        .unwrap();
         assert_eq!(packet.header.frames, 3);
         assert!(packet.header.flags.discontinuity);
         assert_eq!(packet.raw_zero_runs, 2);
@@ -2237,9 +2585,64 @@ mod tests {
     }
 
     #[test]
+    fn int16_packet_decodes_known_codes_and_counts_raw_zeros() {
+        let mut source = FakePacket {
+            bytes: [0_i16, 16_384, 0, i16::MIN]
+                .iter()
+                .flat_map(|code| code.to_le_bytes())
+                .collect(),
+            channels: 1,
+            format: SampleFormat::Int16,
+            flags: PacketFlags::default(),
+        };
+        let mut scratch = vec![0; source.bytes.len()];
+        let mut pending = VecDeque::new();
+        let packet = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Int16,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pending, VecDeque::from([0.0, 0.5, 0.0, -1.0]));
+        assert_eq!(packet.raw_zero_runs, 2);
+        assert_eq!(packet.raw_zero_frames, 2);
+    }
+
+    #[test]
+    fn int24_packet_decodes_known_codes_and_counts_raw_zeros() {
+        let mut source = FakePacket {
+            bytes: vec![
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+            ],
+            channels: 1,
+            format: SampleFormat::Int24,
+            flags: PacketFlags::default(),
+        };
+        let mut scratch = vec![0; source.bytes.len()];
+        let mut pending = VecDeque::new();
+        let packet = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Int24,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pending, VecDeque::from([0.0, 0.5, 0.0, -1.0]));
+        assert_eq!(packet.raw_zero_runs, 2);
+        assert_eq!(packet.raw_zero_frames, 2);
+    }
+
+    #[test]
     fn silent_diagnostic_distinguishes_fill_from_raw_zero() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.5, -0.5]),
+            channels: 1,
+            format: SampleFormat::Float32,
             flags: PacketFlags {
                 silent: true,
                 discontinuity: false,
@@ -2247,7 +2650,15 @@ mod tests {
         };
         let mut scratch = vec![0; source.bytes.len()];
         let mut pending = VecDeque::new();
-        let packet = append_packet(&mut source, &mut scratch, &mut pending, 1, true).unwrap();
+        let packet = append_packet(
+            &mut source,
+            &mut scratch,
+            &mut pending,
+            1,
+            SampleFormat::Float32,
+            true,
+        )
+        .unwrap();
         assert_eq!(packet.raw_zero_runs, 0);
         assert_eq!(packet.raw_zero_frames, 0);
         assert_eq!(packet.silent_fill_frames, 2);
@@ -2293,6 +2704,106 @@ mod tests {
         }
     }
 
+    /// An exclusive endpoint that consumes one period per wake but keeps the
+    /// last queued period until another one is written, as VB-Cable does.
+    struct HoldLastPeriodSink {
+        buffer: usize,
+        period: usize,
+        padding: std::cell::Cell<usize>,
+        consumed: std::cell::Cell<usize>,
+        wakes: std::cell::Cell<usize>,
+        written: usize,
+        writes: Vec<(usize, bool)>,
+        stopped: bool,
+        guard: CancelToken,
+    }
+
+    impl SampleSink for HoldLastPeriodSink {
+        fn wait(&self) -> Result<(), AudioError> {
+            self.wakes.set(self.wakes.get() + 1);
+            if self.wakes.get() > 1_000 {
+                // The drain never ends; cancel so the test fails instead of hanging.
+                self.guard.cancel();
+            }
+            if self.padding.get() > self.period {
+                self.padding.set(self.padding.get() - self.period);
+                self.consumed.set(self.consumed.get() + self.period);
+            }
+            Ok(())
+        }
+
+        fn capacity_frames(&self) -> Result<usize, AudioError> {
+            Ok(self.buffer - self.padding.get())
+        }
+
+        fn padding_frames(&self) -> Result<usize, AudioError> {
+            Ok(self.padding.get())
+        }
+
+        fn buffer_snapshot(&self) -> Result<(usize, usize), AudioError> {
+            Ok((self.buffer - self.padding.get(), self.padding.get()))
+        }
+
+        fn write_frames(&mut self, samples: &[f32], _: (usize, usize)) -> Result<(), AudioError> {
+            let frames = samples.len() / 2;
+            assert!(frames <= self.buffer - self.padding.get());
+            self.padding.set(self.padding.get() + frames);
+            self.written += frames;
+            self.writes
+                .push((frames, samples.iter().all(|sample| *sample == 0.0)));
+            Ok(())
+        }
+
+        fn start(&mut self) -> Result<(), AudioError> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), AudioError> {
+            self.stopped = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn exclusive_render_primes_and_drains_with_silence() {
+        let guard = CancelToken::new();
+        let mut sink = HoldLastPeriodSink {
+            buffer: 1920,
+            period: 480,
+            padding: std::cell::Cell::new(0),
+            consumed: std::cell::Cell::new(0),
+            wakes: std::cell::Cell::new(0),
+            written: 0,
+            writes: Vec::new(),
+            stopped: false,
+            guard: guard.clone(),
+        };
+        let data_frames = 4800;
+        let report = play_with_sink(
+            &mut sink,
+            &vec![0.25; data_frames * 2],
+            2,
+            ShareMode::Exclusive,
+            &guard,
+        )
+        .unwrap();
+        assert!(!report.cancelled, "the drain never finished");
+        assert_eq!(report.frames_submitted, data_frames as u64);
+        assert_eq!(report.frames_drained, data_frames as u64);
+        assert!(sink.consumed.get() >= data_frames);
+        assert_eq!(
+            sink.writes[0],
+            (1920, true),
+            "one buffer of silence before Start"
+        );
+        assert!(!sink.writes[1].1, "the data follows the priming silence");
+        assert!(
+            sink.written > 1920 + data_frames,
+            "silence follows the data"
+        );
+        assert!(sink.stopped);
+    }
+
     #[test]
     fn play_reports_cancelled_when_token_set() {
         let cancel = CancelToken::new();
@@ -2302,8 +2813,14 @@ mod tests {
             padding: 0,
             started: false,
         };
-        let report =
-            play_with_sink(&mut sink, &[0.0; 16], 2, ShareMode::Exclusive, &cancel).unwrap();
+        let report = play_with_sink(
+            &mut sink,
+            &[0.0; 16],
+            2,
+            ShareMode::SharedAutoConvert,
+            &cancel,
+        )
+        .unwrap();
         assert!(report.cancelled);
         assert_eq!(report.frames_submitted, 2);
         assert!(!sink.started);

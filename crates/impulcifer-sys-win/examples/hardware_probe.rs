@@ -8,7 +8,7 @@ mod app {
     use std::sync::mpsc;
     use std::thread;
 
-    use impulcifer_sys_win::{CaptureStats, WasapiBackend};
+    use impulcifer_sys_win::{CaptureStats, SampleFormat, WasapiBackend, WasapiOutputSession};
     use impulcifer_types::audio::{
         AudioBackend, AudioError, CancelToken, Direction, Endpoint, InputSession, OutputSession,
         PlaybackReport, ShareMode, StreamSpec,
@@ -214,13 +214,13 @@ mod app {
         backend: &WasapiBackend,
         endpoint: &Endpoint,
         spec: StreamSpec,
-    ) -> Result<(Box<dyn OutputSession>, ShareMode), AudioError> {
-        match backend.open_output(endpoint, spec, ShareMode::Exclusive) {
+    ) -> Result<(WasapiOutputSession, ShareMode), AudioError> {
+        match backend.open_output_session(endpoint, spec, ShareMode::Exclusive) {
             Ok(session) => Ok((session, ShareMode::Exclusive)),
             Err(exclusive) => {
                 eprintln!("exclusive output unavailable: {exclusive}; trying shared auto-convert");
                 backend
-                    .open_output(endpoint, spec, ShareMode::SharedAutoConvert)
+                    .open_output_session(endpoint, spec, ShareMode::SharedAutoConvert)
                     .map(|session| (session, ShareMode::SharedAutoConvert))
             }
         }
@@ -244,6 +244,7 @@ mod app {
 
     struct CaptureOutcome {
         mode: ShareMode,
+        format: SampleFormat,
         frames: usize,
         stats: CaptureStats,
         rms_dbfs: Vec<f64>,
@@ -332,6 +333,7 @@ mod app {
                 samples.truncate(read.frames * usize::from(input_spec.channels));
                 Ok(CaptureOutcome {
                     mode,
+                    format: session.sample_format(),
                     frames: read.frames,
                     stats: session.capture_stats(),
                     rms_dbfs: rms_dbfs(&samples, usize::from(input_spec.channels)),
@@ -346,6 +348,7 @@ mod app {
         let (mut output_session, output_mode) =
             open_output_with_fallback(&backend, &output, output_spec)
                 .map_err(|err| err.to_string())?;
+        let output_format = output_session.sample_format();
         let playback_frames = (seconds * f64::from(rate)).round() as usize;
         let mut sine = vec![0.0f32; playback_frames * usize::from(output_channels)];
         for frame in 0..playback_frames {
@@ -360,7 +363,9 @@ mod app {
             .map_err(|_| "capture thread panicked".to_string())??;
 
         println!("output mode: {output_mode:?}");
+        println!("output format: {}", output_format.name());
         println!("input mode:  {input_mode:?} (reported {:?})", capture.mode);
+        println!("input format: {}", capture.format.name());
         println!("frames submitted: {}", playback.frames_submitted);
         println!("frames drained:   {}", playback.frames_drained);
         println!("underruns:        {}", playback.underruns);
