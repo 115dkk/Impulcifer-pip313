@@ -97,11 +97,11 @@ int32를 받는 출력에서도 재생과 배수를 확인하려고 기본 출�
 
 ### exclusive 재생에서 고친 두 가지
 
-exclusive로 처음 실제 재생을 돌리면서 VB-Cable에서 두 가지가 드러났고, 둘 다 `play_with_sink`의 exclusive 경로에서 고쳤습니다(shared 경로는 그대로).
+exclusive로 처음 실제 재생을 돌리면서 VB-Cable에서 두 가지가 드러났고, 둘 다 `play_with_sink`가 exclusive로 재생할 때만 다르게 동작하도록 고쳤습니다(shared 재생은 그대로).
 
 1. **마지막 주기를 붙잡아 재생이 끝나지 않음.** 데이터를 다 넣은 뒤 패딩이 한 주기(480 프레임)에서 줄지 않아, 패딩이 0이 되기를 기다리는 배수 루프가 끝나지 않았습니다(48000 중 47520 프레임 배수 후 정지). 이제 데이터 뒤에 무음을 채우고, 패딩이 데이터 뒤에 쓴 무음 프레임 수 이하가 되면(데이터가 모두 소비되면) 멈춥니다.
 2. **Start 전에 채운 첫 버퍼를 버림.** 앞에 무음이 없는 1초 톤을 보내면 캡처에 46077 프레임만 들어왔습니다. 첫 버퍼 1920 프레임(4주기, 40 ms)이 그 시간만큼 무음으로 바뀌었고 뒤쪽 시간은 밀리지 않았습니다. 이제 exclusive는 Start 전에 버퍼 하나를 무음으로 채우고 데이터를 그 뒤에 보냅니다. 재생이 40 ms 늦어지는 셈이며 shared의 엔진 버퍼(4주기)와 같은 크기입니다. 고친 뒤 앞뒤 무음 없이 보낸 톤도 47997 프레임(에너지 비 1.0000)으로 들어왔습니다.
 
 ### 다른 앱이 장치를 쓰고 있을 때
 
-CABLE-B Input에서 shared 스트림이 무음을 재생하는 동안 같은 엔드포인트를 exclusive로 열면, Windows 기본 설정(장치 속성 고급 탭의 '단독 모드 응용 프로그램에 우선 순위 제공')에서는 exclusive가 열리고 shared 스트림이 `AUDCLNT_E_DEVICE_INVALIDATED`(0x88890004)로 끊깁니다. 그 설정을 끄면 exclusive가 `AUDCLNT_E_DEVICE_IN_USE`로, '응용 프로그램이 이 장치를 단독 모드로 사용 허용'을 끄면 `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`로 거부되는데, 이 둘은 `ExclusiveUnavailable`이 되어 `auto`가 shared로 다시 엽니다. 이 머신의 소리 설정은 바꾸지 않았으므로 두 거부 경로는 실기가 아니라 단위 테스트로 확인했습니다.
+CABLE-B Input에서 shared 스트림이 무음을 재생하는 동안 같은 엔드포인트를 exclusive로 열면, Windows 기본 설정(장치 속성 고급 탭의 '단독 모드 응용 프로그램에 우선 순위 제공')에서는 exclusive가 열리고 shared 스트림이 `AUDCLNT_E_DEVICE_INVALIDATED`(0x88890004)로 끊깁니다. 그 설정을 끄면 exclusive가 `AUDCLNT_E_DEVICE_IN_USE`로, '응용 프로그램이 이 장치를 단독 모드로 사용 허용'을 끄면 `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`로 거부되는데, 이 둘은 `ExclusiveUnavailable`이 되어 `auto`가 shared로 다시 엽니다. 이 머신의 소리 설정은 바꾸지 않았으므로 이 두 거부는 실기가 아니라 단위 테스트로 확인했습니다.
