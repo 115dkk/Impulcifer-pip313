@@ -27,7 +27,7 @@ pub enum ShareMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharePreference {
-    /// Exclusive first, shared auto-convert when the exclusive format is refused.
+    /// Exclusive first, shared auto-convert when the format is refused or exclusive access is unavailable.
     #[default]
     Auto,
     Exclusive,
@@ -112,6 +112,8 @@ pub enum AudioError {
     DeviceNotFound(String),
     #[error("format not supported: {0}")]
     UnsupportedFormat(String),
+    #[error("exclusive mode unavailable: {0}")]
+    ExclusiveUnavailable(String),
     #[error("backend error: {0}")]
     Backend(String),
     #[error("cancelled")]

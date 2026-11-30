@@ -4,7 +4,9 @@
 #[cfg(windows)]
 mod windows_hardware {
     use impulcifer_sys_win::WasapiBackend;
-    use impulcifer_types::audio::{AudioBackend, CancelToken, Direction, ShareMode, StreamSpec};
+    use impulcifer_types::audio::{
+        AudioBackend, CancelToken, Direction, OutputSession, ShareMode, StreamSpec,
+    };
 
     fn default_output(backend: &WasapiBackend) -> impulcifer_types::audio::Endpoint {
         backend
@@ -58,6 +60,63 @@ mod windows_hardware {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires Windows audio hardware"]
+    fn exclusive_open_while_a_shared_stream_runs() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let backend = WasapiBackend::new();
+        let endpoint = default_output(&backend);
+        let spec = StreamSpec {
+            sample_rate: endpoint.default_samplerate as u32,
+            channels: endpoint.max_output_channels,
+        };
+        let shared_endpoint = endpoint.clone();
+        let (opened_tx, opened_rx) = mpsc::sync_channel(0);
+        let (start_tx, start_rx) = mpsc::sync_channel(0);
+        let shared = thread::spawn(move || -> Result<(), impulcifer_types::audio::AudioError> {
+            let backend = WasapiBackend::new();
+            let mut session = backend.open_output_session(
+                &shared_endpoint,
+                spec,
+                ShareMode::SharedAutoConvert,
+            )?;
+            opened_tx.send(()).expect("shared-open receiver");
+            start_rx.recv().expect("shared-start sender");
+            let silence = vec![0.0; spec.sample_rate as usize * 2 * usize::from(spec.channels)];
+            session.play_to_completion(&silence, &CancelToken::new())?;
+            Ok(())
+        });
+        opened_rx.recv().expect("shared session opened");
+        start_tx.send(()).expect("start shared playback");
+        thread::sleep(Duration::from_millis(100));
+
+        let exclusive = backend.open_output_session(&endpoint, spec, ShareMode::Exclusive);
+        let unexpected = match exclusive {
+            Ok(session) => {
+                drop(session);
+                None
+            }
+            Err(
+                impulcifer_types::audio::AudioError::UnsupportedFormat(_)
+                | impulcifer_types::audio::AudioError::ExclusiveUnavailable(_),
+            ) => None,
+            Err(error) => Some(error),
+        };
+        // With "Give exclusive mode applications priority" (the Windows default)
+        // the exclusive open succeeds and the shared stream is invalidated
+        // (AUDCLNT_E_DEVICE_INVALIDATED); without it the exclusive open is
+        // refused with AUDCLNT_E_DEVICE_IN_USE. Either outcome is correct for the
+        // shared stream, so only the exclusive result is judged.
+        let _ = shared.join().expect("shared playback thread");
+        assert!(
+            unexpected.is_none(),
+            "exclusive open returned an unexpected error: {unexpected:?}"
+        );
     }
 
     #[test]

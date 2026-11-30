@@ -90,6 +90,7 @@ enum Fault {
     #[default]
     None,
     Unsupported,
+    ExclusiveUnavailable,
     Missing,
     InputOpen,
     OutputOpen,
@@ -149,6 +150,9 @@ impl Fake {
         }
         if self.fault == Fault::Unsupported && mode == ShareMode::Exclusive {
             return Err(AudioError::UnsupportedFormat("exclusive".into()));
+        }
+        if self.fault == Fault::ExclusiveUnavailable && mode == ShareMode::Exclusive {
+            return Err(AudioError::ExclusiveUnavailable("exclusive busy".into()));
         }
         if self.fault == Fault::Missing {
             return Err(AudioError::DeviceNotFound("missing".into()));
@@ -580,6 +584,55 @@ fn policy_falls_back_to_shared_on_unsupported_format() {
             (Direction::Input, ShareMode::Exclusive),
             (Direction::Input, ShareMode::SharedAutoConvert)
         ]
+    );
+}
+
+#[test]
+fn auto_policy_falls_back_when_exclusive_is_unavailable() {
+    let fake = Fake {
+        fault: Fault::ExclusiveUnavailable,
+        ..Fake::default()
+    };
+    let spec = StreamSpec {
+        sample_rate: 1000,
+        channels: 2,
+    };
+    assert_eq!(
+        open_output_with_policy(&fake, &endpoint(), spec).unwrap().1,
+        ShareMode::SharedAutoConvert
+    );
+    assert_eq!(
+        open_input_with_policy(&fake, &endpoint(), spec).unwrap().1,
+        ShareMode::SharedAutoConvert
+    );
+    assert_eq!(
+        fake.state.lock().unwrap().attempts,
+        [
+            (Direction::Output, ShareMode::Exclusive),
+            (Direction::Output, ShareMode::SharedAutoConvert),
+            (Direction::Input, ShareMode::Exclusive),
+            (Direction::Input, ShareMode::SharedAutoConvert),
+        ]
+    );
+}
+
+#[test]
+fn fixed_exclusive_reports_exclusive_unavailable_without_fallback() {
+    let fake = Fake {
+        fault: Fault::ExclusiveUnavailable,
+        ..Fake::default()
+    };
+    let spec = StreamSpec {
+        sample_rate: 1000,
+        channels: 2,
+    };
+    assert!(matches!(
+        open_output_with_preference(&fake, &endpoint(), spec, SharePreference::Exclusive),
+        Err(AudioError::ExclusiveUnavailable(reason)) if reason == "exclusive busy"
+    ));
+    assert_eq!(
+        fake.state.lock().unwrap().attempts,
+        [(Direction::Output, ShareMode::Exclusive)]
     );
 }
 

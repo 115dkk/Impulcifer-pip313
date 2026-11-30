@@ -155,6 +155,7 @@ mod tests {
         enumerations: AtomicUsize,
         opens: AtomicUsize,
         fail: AtomicBool,
+        exclusive_unavailable: AtomicBool,
     }
     fn endpoint() -> Endpoint {
         Endpoint {
@@ -212,6 +213,10 @@ mod tests {
             self.opens.fetch_add(1, Ordering::SeqCst);
             if self.fail.load(Ordering::SeqCst) {
                 Err(AudioError::Backend("transient".into()))
+            } else if mode == ShareMode::Exclusive
+                && self.exclusive_unavailable.load(Ordering::SeqCst)
+            {
+                Err(AudioError::ExclusiveUnavailable("temporarily busy".into()))
             } else if mode == ShareMode::Exclusive {
                 Err(AudioError::UnsupportedFormat("exact refusal".into()))
             } else {
@@ -353,6 +358,24 @@ mod tests {
                 .supported
         );
     }
+    #[test]
+    fn exclusive_unavailable_is_not_remembered() {
+        let fake = Arc::new(Fake::default());
+        fake.exclusive_unavailable.store(true, Ordering::SeqCst);
+        let backend = cached(fake.clone(), Arc::new(AtomicU64::new(0)));
+        let spec = StreamSpec {
+            sample_rate: 48000,
+            channels: 2,
+        };
+        for _ in 0..2 {
+            assert!(matches!(
+                backend.open_input(&endpoint(), spec, ShareMode::Exclusive),
+                Err(AudioError::ExclusiveUnavailable(reason)) if reason == "temporarily busy"
+            ));
+        }
+        assert_eq!(fake.opens.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn transient_errors_are_never_memoized() {
         let fake = Arc::new(Fake::default());
