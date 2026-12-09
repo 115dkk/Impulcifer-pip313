@@ -502,6 +502,9 @@
 #bf-room-mode-row .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #bf-room-mode-row .seg-btn { white-space: normal; text-align: center; padding: 6px 8px; }
 :root:lang(ko) #bf-room-mode-row .seg-btn { word-break: keep-all; }
+/* The two bass targets split the row in equal halves. */
+#bf-vbass-target-row .seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#bf-vbass-target-row .seg-btn { white-space: normal; text-align: center; padding: 6px 8px; }
 
 .scroll-seg, [data-page="android"] .adv-tabs > .seg,
 [data-page="android"] .chooser-roots {

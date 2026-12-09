@@ -484,6 +484,15 @@
               <span class="field-label"><label for="bf-vbass-freq" data-i18n="vbass_crossover_freq">Crossover frequency (Hz):</label><span class="tip"><button type="button" class="info-tip" aria-label="More information" aria-describedby="bf-vbass-freq-tip"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 11v5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="7.75" r="1.1" fill="currentColor"/></svg></button><span role="tooltip" id="bf-vbass-freq-tip" class="tip-bubble" data-i18n="tooltip_vbass_room_handoff">Room correction leaves everything below the crossover to virtual bass, except with the Legacy (2.x) range.</span></span></span>
               <input type="number" inputmode="decimal" id="bf-vbass-freq" class="num mono" value="250" min="30" max="500" aria-describedby="bf-vbass-freq-tip">
             </div>
+            <!-- Bass target (ADR 0021): Standard keeps today's virtual bass, Harman follows the Harman
+                 in-room loudspeaker target below 300 Hz. Legacy (2.x) has no target, so room.js hides the row. -->
+            <div class="field-row" id="bf-vbass-target-row">
+              <span class="field-label"><span id="bf-vbass-target-label" data-i18n="label_vbass_target">Bass target:</span><span class="tip"><button type="button" class="info-tip" aria-label="More information" aria-describedby="bf-vbass-target-tip"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 11v5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="7.75" r="1.1" fill="currentColor"/></svg></button><span role="tooltip" id="bf-vbass-target-tip" class="tip-bubble">Matches the synthesized bass to the level of the response above the crossover. With room correction and a room target, it follows the target's bass shape.</span></span></span>
+              <div class="seg" role="radiogroup" aria-labelledby="bf-vbass-target-label" aria-describedby="bf-vbass-target-tip">
+                <button type="button" class="seg-btn" role="radio" id="bf-vbass-target-standard" aria-checked="true" tabindex="0" data-i18n="option_vbass_target_standard">Standard</button>
+                <button type="button" class="seg-btn" role="radio" id="bf-vbass-target-harman" aria-checked="false" tabindex="-1" data-i18n="option_vbass_target_harman">Harman</button>
+              </div>
+            </div>
             <div class="field-row">
               <label for="bf-vbass-hp" data-i18n="vbass_hp_freq">Sub-bass high-pass (Hz):</label>
               <input type="number" inputmode="decimal" id="bf-vbass-hp" class="num mono" value="15.0" step="0.5" min="0">

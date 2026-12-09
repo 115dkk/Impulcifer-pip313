@@ -634,6 +634,12 @@ status = "implemented"
 tests = ["impulcifer-service::config_room_range_defaults_and_validation", "impulcifer-cli::cli_room_v2_options_parse_and_validate"]
 
 [[feature]]
+id = "config.vbass_target"
+kind = "config"
+status = "implemented"
+tests = ["impulcifer-types::vbass_target_defaults_and_validation", "impulcifer-cli::cli_vbass_target_option_parses_and_validates"]
+
+[[feature]]
 id = "config.layout_files"
 kind = "config"
 status = "implemented"
@@ -780,6 +786,12 @@ id = "vbass.room_target"
 kind = "stage"
 status = "implemented"
 tests = ["impulcifer-dsp::vbass_v2_follows_the_room_target_below_the_crossover"]
+
+[[feature]]
+id = "vbass.harman_target"
+kind = "stage"
+status = "implemented"
+tests = ["impulcifer-dsp::vbass_v2_harman_adds_the_shelf_without_a_room_target", "impulcifer-dsp::vbass_v2_harman_replaces_the_room_target_bass", "impulcifer-dsp::vbass_v2_harman_shapes_the_synthetic_bass_in_every_room_range", "impulcifer-dsp::vbass_v2_standard_target_leaves_the_output_unchanged", "impulcifer-dsp::harman_bass_shelf_matches_the_bundled_targets", "impulcifer-service::start_brir_with_harman_vbass_logs_the_target"]
 
 [[feature]]
 id = "stage.mic_deviation_skipped"

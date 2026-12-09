@@ -3,12 +3,14 @@
 use impulcifer_dsp::{
     filters::{self, BType, Sos},
     fr::{FrequencyResponse, magnitude_to_frequency_response},
+    harman::harman_bass_shelf_db,
     hrir::{Hrir, SpeakerIrs},
     ir::ImpulseResponse,
-    stages::room::{RoomFrs, RoomTerm},
+    stages::room::{self, RoomFrs, RoomTerm},
     virtual_bass::{
-        VirtualBassMode, VirtualBassOptions, VirtualBassPlan, VirtualBassV2Options,
-        apply_virtual_bass, apply_virtual_bass_v2, auto_crossover, detect_speaker_rolloffs,
+        VirtualBassMode, VirtualBassOptions, VirtualBassPlan, VirtualBassTarget,
+        VirtualBassV2Options, apply_virtual_bass, apply_virtual_bass_v2, auto_crossover,
+        detect_speaker_rolloffs,
     },
 };
 use impulcifer_types::constants::Side;
@@ -60,12 +62,14 @@ fn options<'a>(
     target: Option<&'a FrequencyResponse>,
 ) -> VirtualBassV2Options<'a> {
     VirtualBassV2Options {
+        target: VirtualBassTarget::Standard,
         crossover: 250.0,
         head_ms: 1.0,
         hp_freq: 15.0,
         invert_polarity: false,
         room_gains,
         room_target: target,
+        room_correction_target: None,
     }
 }
 
@@ -74,6 +78,22 @@ fn response_at(data: &[f64], frequency: f64) -> f64 {
     let upper = fr.frequency.partition_point(|f| *f < frequency);
     let index = upper.min(fr.frequency.len() - 1);
     fr.raw[index]
+}
+
+fn smoothed_response(data: &[f64], frequency: f64) -> f64 {
+    let mut fr = magnitude_to_frequency_response("test response", FS, data).unwrap();
+    fr.smoothen(1.0 / 6.0, 1.0 / 6.0, 10_000.0, 20_000.0)
+        .unwrap();
+    let upper = fr.frequency.partition_point(|f| *f < frequency);
+    fr.smoothed[upper.min(fr.smoothed.len() - 1)]
+}
+
+fn target_csv(name: &str) -> FrequencyResponse {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data")
+        .join(name);
+    let text = std::fs::read_to_string(path).unwrap();
+    FrequencyResponse::parse_csv(name, &text).unwrap()
 }
 
 fn peaking(data: &[f64], gain_db: f64) -> Vec<f64> {
@@ -89,6 +109,194 @@ fn peaking(data: &[f64], gain_db: f64) -> Vec<f64> {
         ]]),
         data,
     )
+}
+
+#[test]
+fn vbass_v2_standard_target_leaves_the_output_unchanged() {
+    let room_target = room::prepare_room_target(
+        Some(&target_csv("harman-in-room-loudspeaker-target.csv")),
+        FS,
+    )
+    .unwrap();
+    let measured = filtered_impulse(&filters::butter(
+        2,
+        40.0 / (FS as f64 / 2.0),
+        BType::Highpass,
+    ));
+    let mut without = hrir(&[("FL", measured.clone()), ("FR", measured.clone())]);
+    let mut with = without.clone();
+    let mut baseline_options = options(None, None);
+    baseline_options.crossover = 109.0;
+    apply_virtual_bass_v2(&mut without, &baseline_options).unwrap();
+    let mut target_options = options(None, None);
+    target_options.crossover = 109.0;
+    target_options.room_correction_target = Some(&room_target);
+    apply_virtual_bass_v2(&mut with, &target_options).unwrap();
+    for (without, with) in without.speakers.iter().zip(&with.speakers) {
+        assert_eq!(
+            without.left.as_ref().unwrap().data,
+            with.left.as_ref().unwrap().data
+        );
+        assert_eq!(
+            without.right.as_ref().unwrap().data,
+            with.right.as_ref().unwrap().data
+        );
+    }
+}
+
+#[test]
+fn vbass_v2_harman_adds_the_shelf_without_a_room_target() {
+    let measured = filtered_impulse(&filters::butter(
+        2,
+        40.0 / (FS as f64 / 2.0),
+        BType::Highpass,
+    ));
+    let mut standard = hrir(&[("FL", measured.clone()), ("FR", measured.clone())]);
+    let mut harman = standard.clone();
+    let mut standard_options = options(None, None);
+    standard_options.crossover = 109.0;
+    apply_virtual_bass_v2(&mut standard, &standard_options).unwrap();
+    let mut harman_options = options(None, None);
+    harman_options.crossover = 109.0;
+    harman_options.target = VirtualBassTarget::Harman;
+    let report = apply_virtual_bass_v2(&mut harman, &harman_options)
+        .unwrap()
+        .unwrap();
+    assert!(report.harman);
+    assert!(!report.harman_replaced_room);
+    assert!(!report.harman_matches_room);
+    let standard = &standard.speakers[0].left.as_ref().unwrap().data;
+    let harman = &harman.speakers[0].left.as_ref().unwrap().data;
+    for frequency in [30.0, 60.0, 100.0, 150.0, 200.0] {
+        let difference =
+            smoothed_response(harman, frequency) - smoothed_response(standard, frequency);
+        assert!(
+            (difference - harman_bass_shelf_db(frequency)).abs() <= 0.5,
+            "{frequency} Hz: {difference} dB"
+        );
+    }
+    for frequency in [500.0, 1000.0, 4000.0] {
+        let difference =
+            smoothed_response(harman, frequency) - smoothed_response(standard, frequency);
+        assert!(difference.abs() <= 0.1, "{frequency} Hz: {difference} dB");
+    }
+}
+
+#[test]
+fn vbass_v2_harman_replaces_the_room_target_bass() {
+    let harman_target = room::prepare_room_target(
+        Some(&target_csv("harman-in-room-loudspeaker-target.csv")),
+        FS,
+    )
+    .unwrap();
+    let without_bass = room::prepare_room_target(
+        Some(&target_csv("harman-in-room-loudspeaker-target-wo-bass.csv")),
+        FS,
+    )
+    .unwrap();
+    // A room target with twice the Harman bass: Harman takes half of it back.
+    let mut double_bass = harman_target.clone();
+    for value in &mut double_bass.raw {
+        *value *= 2.0;
+    }
+    // (target, Harman minus Standard below 300 Hz in units of the shelf, replaced, matches)
+    for (name, target, shelf_units, expected_replaced, expected_matches) in [
+        ("harman", &harman_target, 0.0, false, true),
+        ("without bass", &without_bass, 1.0, false, false),
+        ("double bass", &double_bass, -1.0, true, false),
+    ] {
+        let measured = filtered_impulse(&filters::butter(
+            2,
+            40.0 / (FS as f64 / 2.0),
+            BType::Highpass,
+        ));
+        let mut standard = hrir(&[("FL", measured.clone()), ("FR", measured.clone())]);
+        let mut harman = standard.clone();
+        let mut standard_options = options(None, Some(target));
+        standard_options.crossover = 109.0;
+        standard_options.room_correction_target = Some(target);
+        apply_virtual_bass_v2(&mut standard, &standard_options).unwrap();
+        let mut harman_options = options(None, Some(target));
+        harman_options.crossover = 109.0;
+        harman_options.target = VirtualBassTarget::Harman;
+        harman_options.room_correction_target = Some(target);
+        let report = apply_virtual_bass_v2(&mut harman, &harman_options)
+            .unwrap()
+            .unwrap();
+        assert!(report.harman);
+        assert_eq!(report.harman_replaced_room, expected_replaced, "{name}");
+        assert_eq!(report.harman_matches_room, expected_matches, "{name}");
+        let standard = &standard.speakers[0].left.as_ref().unwrap().data;
+        let harman = &harman.speakers[0].left.as_ref().unwrap().data;
+        for frequency in [30.0, 60.0, 100.0, 150.0, 200.0, 500.0, 1000.0] {
+            let difference =
+                smoothed_response(harman, frequency) - smoothed_response(standard, frequency);
+            let expected = if frequency <= 200.0 {
+                shelf_units * harman_bass_shelf_db(frequency)
+            } else {
+                0.0
+            };
+            let tolerance = if shelf_units == 0.0 { 0.1 } else { 0.5 };
+            assert!(
+                (difference - expected).abs() <= tolerance,
+                "{name}, {frequency} Hz: {difference} dB, expected {expected} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn vbass_v2_harman_shapes_the_synthetic_bass_in_every_room_range() {
+    // Room EQ in the legacy range gives the plan no room_target, only the
+    // room correction target. Harman must shape the synthesized bass with it
+    // all the same, or the swap of R for S has nothing to take R out of.
+    let target = room::prepare_room_target(
+        Some(&target_csv("harman-in-room-loudspeaker-target-wo-bass.csv")),
+        FS,
+    )
+    .unwrap();
+    let mut double_bass = room::prepare_room_target(
+        Some(&target_csv("harman-in-room-loudspeaker-target.csv")),
+        FS,
+    )
+    .unwrap();
+    for value in &mut double_bass.raw {
+        *value *= 2.0;
+    }
+    for target in [&target, &double_bass] {
+        let measured = filtered_impulse(&filters::butter(
+            2,
+            40.0 / (FS as f64 / 2.0),
+            BType::Highpass,
+        ));
+        let mut v2_range = hrir(&[("FL", measured.clone()), ("FR", measured.clone())]);
+        let mut legacy_range = v2_range.clone();
+        let mut v2_options = options(None, Some(target));
+        v2_options.crossover = 109.0;
+        v2_options.target = VirtualBassTarget::Harman;
+        v2_options.room_correction_target = Some(target);
+        let v2_report = apply_virtual_bass_v2(&mut v2_range, &v2_options)
+            .unwrap()
+            .unwrap();
+        let mut legacy_options = options(None, None);
+        legacy_options.crossover = 109.0;
+        legacy_options.target = VirtualBassTarget::Harman;
+        legacy_options.room_correction_target = Some(target);
+        let legacy_report = apply_virtual_bass_v2(&mut legacy_range, &legacy_options)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v2_report, legacy_report);
+        for (v2, legacy) in v2_range.speakers.iter().zip(&legacy_range.speakers) {
+            assert_eq!(
+                v2.left.as_ref().unwrap().data,
+                legacy.left.as_ref().unwrap().data
+            );
+            assert_eq!(
+                v2.right.as_ref().unwrap().data,
+                legacy.right.as_ref().unwrap().data
+            );
+        }
+    }
 }
 
 #[test]

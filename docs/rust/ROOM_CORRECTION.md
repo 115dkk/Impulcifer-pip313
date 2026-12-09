@@ -122,6 +122,28 @@ With 14 ears the demo averages the single bin's spread away; a stereo measuremen
 
 A delay per speaker would line up each speaker better, but two speakers playing the same mono bass would then cancel each other's synthetic bass; one delay keeps them coherent as in 2.x.
 
+### Harman bass target
+
+ADR 0021. `vbass_target` is `standard` (default) or `harman`. Standard is everything above, byte for byte. Harman is refused with `vbass_mode = legacy` (`INVALID_REQUEST`, field `vbass_target`; CLI exit 2).
+
+The shelf S(f) is `data/harman-in-room-loudspeaker-target.csv` minus `data/harman-in-room-loudspeaker-target-wo-bass.csv`. The two files share one grid; S is tabulated at every grid frequency up to 300 Hz in `impulcifer-dsp::harman` (`HARMAN_BASS_SHELF`) and checked against the files by `harman_bass_shelf_matches_the_bundled_targets`. Above 300 Hz the difference never exceeds 0.01 dB, so S is held at its 300 Hz value (0 dB) there; below 10 Hz it is held at the 10 Hz value. Between table points, interpolation is linear in log frequency.
+
+| f (Hz) | 20 | 30 | 40 | 50 | 60 | 80 | 100 | 120 | 150 | 200 | 250 | 300 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S (dB) | 6.77 | 6.81 | 6.77 | 6.64 | 6.35 | 5.27 | 3.75 | 2.40 | 1.12 | 0.31 | 0.06 | 0.00 |
+
+With room correction on, in any range or mode, the prepared room target T (interpolated and centred at 1 kHz, as the room stage uses it) contributes its own bass shape R(f) = T(min(f, 300)) − T(300); with room correction off, R = 0. The filter is
+
+X(f) = S(min(f, 300)) − R(f)
+
+on a 2n FFT (n the response length after the stage's padding), made minimum phase with the room-target shaping's `minimum_phase`. It is applied after the output row of the table above, to every ear the stage processed (speakers with both ears, in speaker order, left then right): zero-pad to 2n, multiply, inverse transform, keep n samples. Level and alignment are computed before it as for standard; both branches get the same filter, so their alignment holds.
+
+With Harman, the room-target shaping of the synthetic bass (item 5 above) uses the room correction target T whenever room correction is on, also in the legacy range of room EQ, where standard leaves the synthetic bass flat. Otherwise the synthetic branch would not carry the R that X takes out. In the v2 ranges and both tuning modes this is the same target standard already uses, so there Harman equals standard times X.
+
+R does not check whether the room EQ reached T. The rule is that Harman swaps the bass shape standard aims for, so Harman minus standard is always S − R: with a Harman room target X stays within 0.01 dB of 0, with the no-bass Harman target or a flat target X = S.
+
+Over the table frequencies in 20–300 Hz, with room correction on: `harman_matches_room` is set when max |S − R| is below 0.5 dB (the room target already has the Harman bass, so Harman changes almost nothing); `harman_replaced_room` is set when max |R| is at least 0.5 dB and `harman_matches_room` is not. With Harman, `cli_vbass_room_target` is not logged, because its bass shape is swapped out.
+
 ### Logs
 
 | Level | Key | Arguments |
@@ -131,6 +153,9 @@ A delay per speaker would line up each speaker better, but two speakers playing 
 | warning | cli_vbass_below_rolloff | freq, speaker, rolloff |
 | info | cli_vbass_match | lo, hi (integer Hz), delay (ms, 1 decimal) |
 | info | cli_vbass_room_target | — |
+| info | cli_vbass_harman | — |
+| info | cli_vbass_harman_room | — |
+| info | cli_vbass_harman_same | — |
 
 ## Equalization, plots and self-check
 

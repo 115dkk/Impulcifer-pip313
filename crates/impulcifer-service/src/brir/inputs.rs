@@ -341,11 +341,13 @@ pub fn load_inputs(
             .map(csv)
             .transpose()?;
         let target = room::prepare_room_target(target_csv.as_ref(), fs)?;
-        if let Some(plan) = &mut vbass_plan
-            && (matches!(config.room_mode.as_str(), "tuning" | "tuning2")
-                || config.room_range != "legacy")
-        {
-            plan.room_target = Some(target.clone());
+        if let Some(plan) = &mut vbass_plan {
+            plan.room_correction_target = Some(target.clone());
+            if matches!(config.room_mode.as_str(), "tuning" | "tuning2")
+                || config.room_range != "legacy"
+            {
+                plan.room_target = Some(target.clone());
+            }
         }
         events.check_cancelled()?;
         let mut project_calibration = None;

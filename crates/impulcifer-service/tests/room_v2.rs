@@ -54,6 +54,7 @@ fn config_room_range_defaults_and_validation() {
     assert_eq!(defaults["room_tuning_curtain"], 300.0);
     assert_eq!(defaults["room_tuning_level_match"], true);
     assert_eq!(defaults["vbass_mode"], "auto");
+    assert_eq!(defaults["vbass_target"], "standard");
     let numeric = ProcessingConfig::from_kwargs(
         json!({"room_tuning_delay": 10, "room_tuning_phase_limit": 300})
             .as_object()
@@ -598,6 +599,55 @@ fn room_v2_with_vbass_logs_handoff() {
                 .all(|(_, g)| g == 0.0)
         );
     }
+}
+
+#[test]
+fn start_brir_with_harman_vbass_logs_the_target() {
+    let temp = Temp::demo();
+    let config = ProcessingConfig {
+        dir_path: Some(temp.0.to_string_lossy().into_owned()),
+        vbass: true,
+        vbass_target: "harman".into(),
+        ..Default::default()
+    };
+    let jobs = JobRegistry::new();
+    let job = jobs
+        .start(JobKind::Brir, true, move |ctx| {
+            let out = run_brir(&config, &Catalog::english(), ctx)?;
+            Ok(json!({"output_path":out.output_path}))
+        })
+        .unwrap();
+    let poll = wait(&jobs, &job.job_id);
+    assert_eq!(
+        poll.job.status,
+        JobStatus::Succeeded,
+        "{:?}",
+        poll.job.error
+    );
+    let keys: Vec<_> = poll
+        .events
+        .iter()
+        .filter_map(|event| event.payload.get("key").and_then(Value::as_str))
+        .collect();
+    // The demo's room target is the Harman in-room target, so Harman changes
+    // almost nothing and the log says so instead of claiming a swap.
+    assert!(keys.contains(&"cli_vbass_harman"), "{keys:?}");
+    assert!(keys.contains(&"cli_vbass_harman_same"), "{keys:?}");
+    assert!(!keys.contains(&"cli_vbass_harman_room"), "{keys:?}");
+    assert!(!keys.contains(&"cli_vbass_room_target"), "{keys:?}");
+
+    let invalid_temp = Temp::new();
+    let service = service(&invalid_temp, JobRegistry::new());
+    let result = service.call(
+        "start_brir",
+        vec![json!({"dir_path":invalid_temp.0,"vbass_target":"flat"})],
+    );
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(result["error"]["code"], "INVALID_REQUEST", "{result}");
+    assert_eq!(
+        result["error"]["details"]["field"], "vbass_target",
+        "{result}"
+    );
 }
 
 #[test]
