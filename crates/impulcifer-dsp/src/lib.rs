@@ -21,6 +21,7 @@ pub mod fft;
 pub mod filters;
 pub mod fir;
 pub mod fr;
+pub mod harman;
 pub mod hrir;
 pub mod interp;
 pub mod ir;

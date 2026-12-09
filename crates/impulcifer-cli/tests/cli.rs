@@ -33,6 +33,38 @@ fn invoke(argv: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
+fn cli_vbass_target_option_parses_and_validates() {
+    let baseline_argv = args(&["impulcifer", "--dir_path", "measurements"]);
+    let Parsed::Kwargs(baseline) = parse(&baseline_argv).unwrap() else {
+        panic!()
+    };
+    assert!(!baseline.contains_key("vbass_target"));
+
+    let argv = args(&[
+        "impulcifer",
+        "--dir_path",
+        "measurements",
+        "--vbass_target",
+        "harman",
+    ]);
+    let Parsed::Kwargs(kwargs) = parse(&argv).unwrap() else {
+        panic!()
+    };
+    assert_eq!(kwargs["vbass_target"], "harman");
+    assert_eq!(config(&argv, kwargs).unwrap().vbass_target, "harman");
+
+    let error = parse(&args(&[
+        "impulcifer",
+        "--dir_path",
+        "measurements",
+        "--vbass_target",
+        "flat",
+    ]))
+    .unwrap_err();
+    assert_eq!(error.exit_code, 2);
+}
+
+#[test]
 fn cli_room_v2_options_parse_and_validate() {
     let Parsed::Kwargs(baseline) =
         parse(&args(&["impulcifer", "--dir_path", "measurements"])).unwrap()

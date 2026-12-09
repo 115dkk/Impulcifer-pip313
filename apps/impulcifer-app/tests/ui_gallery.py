@@ -2310,7 +2310,10 @@ def test_signal_checks(browser):
 def vbass_checks(browser):
     """Virtual bass crossover modes: Automatic hides the frequency and sends no
     vbass_freq, Manual and Legacy show and send it, the tooltip follows the
-    mode, bootstrap defaults apply, and Stable sends the same request."""
+    mode, bootstrap defaults apply, and Stable sends the same request. The bass
+    target (ADR 0021) is a radio group that starts at Standard, chooses by click
+    and arrow keys, sends vbass_target, follows its tooltip and defaults, and
+    hides and is not sent with Legacy."""
     context, page, errors = open_page(browser, "studio", "dark", "en", "idle")
     navigate(page, "processing")
     disclosure(page, "vbass", True)
@@ -2335,6 +2338,36 @@ def vbass_checks(browser):
     assert page.locator("#bf-vbass-freq").input_value() == "90"
     page.evaluate("state.brirDefaults = {}; applyVbassDefaults()")
     assert mode.input_value() == "auto" and page.locator("#bf-vbass-freq").input_value() == "250"
+    # Bass target: Standard by default, Harman by click, the arrows move the choice.
+    target_row = page.locator("#bf-vbass-target-row")
+    standard = page.locator("#bf-vbass-target-standard")
+    harman = page.locator("#bf-vbass-target-harman")
+    target_tip = page.locator("#bf-vbass-target-tip")
+    assert target_row.is_visible()
+    assert standard.get_attribute("aria-checked") == "true" and harman.get_attribute("aria-checked") == "false"
+    assert target_tip.text_content() == page.evaluate("t('tooltip_vbass_target_standard')")
+    assert brir_request(page)["vbass_target"] == "standard"
+    harman.click()
+    assert harman.get_attribute("aria-checked") == "true" and standard.get_attribute("aria-checked") == "false"
+    assert harman.get_attribute("tabindex") == "0" and standard.get_attribute("tabindex") == "-1"
+    assert target_tip.text_content() == page.evaluate("t('tooltip_vbass_target_harman')")
+    assert brir_request(page)["vbass_target"] == "harman"
+    harman.focus()
+    page.keyboard.press("ArrowLeft")
+    assert standard.get_attribute("aria-checked") == "true"
+    assert page.evaluate("document.activeElement.id") == "bf-vbass-target-standard"
+    page.keyboard.press("End")
+    assert harman.get_attribute("aria-checked") == "true"
+    mode.select_option("manual")
+    assert target_row.is_visible() and brir_request(page)["vbass_target"] == "harman"
+    mode.select_option("legacy")
+    assert not target_row.is_visible()
+    assert "vbass_target" not in brir_request(page)
+    mode.select_option("auto")
+    page.evaluate("state.brirDefaults = {vbass_target: 'harman'}; applyVbassDefaults()")
+    assert harman.get_attribute("aria-checked") == "true"
+    page.evaluate("state.brirDefaults = {vbass_target: 'flat'}; applyVbassDefaults()")
+    assert standard.get_attribute("aria-checked") == "true"
     navigate(page, "settings")
     page.locator("#sf-skin").select_option("stable")
     page.wait_for_function("document.documentElement.dataset.skin === 'stable'")
@@ -2343,11 +2376,15 @@ def vbass_checks(browser):
     navigate(page, "processing")
     assert mode.is_visible() and not freq_row.is_visible()
     mode.select_option("manual")
+    assert target_row.is_visible()
+    harman.click()
     request = page.evaluate("gatherBrirPayload()")
     assert request["vbass_mode"] == "manual" and request["vbass_freq"] == 250, request
+    assert request["vbass_target"] == "harman", request
     assert not errors, errors
     context.close()
-    print("Gallery virtual bass checks: modes, frequency row, tooltips, requests, defaults, Stable OK", flush=True)
+    print("Gallery virtual bass checks: modes, frequency row, bass target, tooltips, requests, defaults, Stable OK",
+          flush=True)
 
 
 def tooltip_checks(browser):
@@ -2391,7 +2428,7 @@ def tooltip_checks(browser):
                     "bf-room-tuning2-bands-tip", "bf-room-tuning2-dip-limit-tip", "bf-room-tuning2-low-protect-tip",
                     "bf-room-tuning2-mode-decay-tip", "bf-room-tuning2-lf-align-tip", "bf-room-tuning2-hf-phase-tip",
                     "bf-room-tuning2-high-basis-tip", "bf-room-tuning2-high-transition-tip", "bf-room-tuning2-input-hp-tip",
-                    "bf-vbass-mode-tip", "bf-vbass-freq-tip",
+                    "bf-vbass-mode-tip", "bf-vbass-freq-tip", "bf-vbass-target-tip",
                     "bf-room-phase-limit-tip" if skin == "studio" else "bf-room-phase-schroeder-tip"}
         assert seen == expected, (skin, seen)
         # Hover opens, a click pins it past the pointer leaving, a click elsewhere closes it.
@@ -2621,6 +2658,7 @@ ANDROID_REQUEST_STATES = {
     "headphone file": "h.open('dis-headphone'); h.set('bf-headphone-file','/x/headphones-2.wav');",
     "custom EQ": "h.open('dis-eq'); setEqChoice('both', {mode: 'off'}); setEqChoice('left', {mode: 'file', path: '/x/HD800S left.csv'});",
     "virtual bass manual": "h.open('dis-vbass'); h.set('bf-vbass-mode','manual'); h.set('bf-vbass-freq','120'); h.set('bf-vbass-hp','20'); h.set('bf-vbass-polarity','invert');",
+    "virtual bass Harman": "h.open('dis-vbass'); document.getElementById('bf-vbass-target-harman').click();",
     "advanced tone": "h.open('dis-headphone'); h.adv('tone'); h.set('ba-bass-gain','3'); h.set('ba-bass-fc','90'); h.set('ba-bass-q','0.9'); h.set('ba-tilt','-0.5'); h.set('ba-target-level','-3'); h.set('ba-balance','number'); h.set('ba-balance-db','2');",
     "advanced timing per channel": "h.adv('time'); h.set('ba-head-ms','2'); h.set('ba-itd-mode','model'); h.set('ba-head-radius','9'); h.set('ba-decay','200'); h.check('ba-decay-per-channel', true); h.set('ba-decay-FL','300'); h.set('ba-decay-TBR','250');",
     "advanced timing one decay": "h.adv('time'); h.set('ba-head-ms','0.5'); h.set('ba-itd-mode','symmetric'); h.set('ba-decay','180');",

@@ -369,6 +369,15 @@ pub static EXTENSION_OPTIONS: &[CliOption] = &[
         help: "Virtual bass crossover. \"auto\" (default) finds where the speakers lose bass in the measurements and crosses over one octave above it; \"manual\" uses --vbass_freq (giving --vbass_freq selects manual); \"legacy\" is the 2.x method.",
     },
     CliOption {
+        flag: "--vbass_target",
+        short: None,
+        dest: "vbass_target",
+        kind: CliType::Str,
+        choices: &["standard", "harman"],
+        default: CliDefault::Suppressed,
+        help: "Bass target of the virtual bass. \"standard\" (default) keeps the synthesized bass at the level of the response above the crossover and, with room correction, follows the room target; \"harman\" follows the Harman in-room loudspeaker target below 300 Hz instead (not with --vbass_mode legacy).",
+    },
+    CliOption {
         flag: "--layout_files",
         short: None,
         dest: "layout_files",

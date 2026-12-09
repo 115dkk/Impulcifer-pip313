@@ -182,8 +182,19 @@ impl StageObserver for Observer<'_, '_> {
                 "cli_vbass_match",
                 json!({"lo":report.band.0.round() as i64,"hi":report.band.1.round() as i64,"delay":format!("{:.1}",report.delay_samples as f64 * 1000.0 / self.sample_rate as f64)}),
             );
-            if report.target_shaped {
+            // With Harman the room target's bass is swapped out, so the line
+            // that says the bass follows the room target would be wrong.
+            if report.target_shaped && !report.harman {
                 self.events.log("info", "cli_vbass_room_target", json!({}));
+            }
+            if report.harman {
+                self.events.log("info", "cli_vbass_harman", json!({}));
+            }
+            if report.harman_replaced_room {
+                self.events.log("info", "cli_vbass_harman_room", json!({}));
+            }
+            if report.harman_matches_room {
+                self.events.log("info", "cli_vbass_harman_same", json!({}));
             }
         }
         Ok(())

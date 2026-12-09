@@ -4,6 +4,7 @@ use crate::{
     DspError, fft,
     filters::{self, BType, Sos},
     fr::{FrequencyResponse, magnitude_to_frequency_response},
+    harman::{HARMAN_BASS_SHELF, HARMAN_BASS_TOP, harman_bass_shelf_db},
     hrir::Hrir,
     stages::{
         room::{RoomFrs, RoomTerm},
@@ -192,6 +193,27 @@ impl VirtualBassMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VirtualBassTarget {
+    Standard,
+    Harman,
+}
+impl VirtualBassTarget {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "standard" => Some(Self::Standard),
+            "harman" => Some(Self::Harman),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Harman => "harman",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeakerRolloff {
     pub speaker: String,
@@ -240,6 +262,9 @@ pub struct VirtualBassPlan {
     pub crossover: Option<f64>,
     pub rolloffs: Vec<SpeakerRolloff>,
     pub room_target: Option<FrequencyResponse>,
+    /// The prepared room target whenever room correction runs, in any range or
+    /// mode; the Harman target replaces its bass shape.
+    pub room_correction_target: Option<FrequencyResponse>,
 }
 impl VirtualBassPlan {
     pub fn resolve(
@@ -263,6 +288,7 @@ impl VirtualBassPlan {
             crossover,
             rolloffs,
             room_target: None,
+            room_correction_target: None,
         })
     }
     pub fn limiting_rolloff(&self) -> Option<&SpeakerRolloff> {
@@ -282,12 +308,14 @@ impl VirtualBassPlan {
 }
 
 pub struct VirtualBassV2Options<'a> {
+    pub target: VirtualBassTarget,
     pub crossover: f64,
     pub head_ms: f64,
     pub hp_freq: f64,
     pub invert_polarity: bool,
     pub room_gains: Option<&'a RoomFrs>,
     pub room_target: Option<&'a FrequencyResponse>,
+    pub room_correction_target: Option<&'a FrequencyResponse>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -297,6 +325,11 @@ pub struct VirtualBassReport {
     pub level_db: f64,
     pub delay_samples: usize,
     pub target_shaped: bool,
+    pub harman: bool,
+    /// Harman replaced a room target bass shape that differs from it.
+    pub harman_replaced_room: bool,
+    /// The room target already has the Harman bass, so Harman changed almost nothing.
+    pub harman_matches_room: bool,
 }
 
 fn same_grid(a: &[f64], b: &[f64]) -> bool {
@@ -448,10 +481,19 @@ pub fn apply_virtual_bass_v2(
         - unit_level;
     let gain = 10.0_f64.powf(level_db / 20.0);
 
+    // Harman swaps the room target's bass for its own (ADR 0021 item 3), so both
+    // branches must carry that bass first, also in the ranges where Standard
+    // leaves the synthesized bass flat.
+    let harman_room = match options.target {
+        VirtualBassTarget::Harman => options.room_correction_target.or(options.room_target),
+        VirtualBassTarget::Standard => None,
+    };
+    let shaping_target = match options.target {
+        VirtualBassTarget::Harman => harman_room,
+        VirtualBassTarget::Standard => options.room_target,
+    };
     let mut target_shaped = false;
-    if let Some(target) = options
-        .room_target
-        .filter(|target| target.raw.iter().any(|v| v.abs() > 1e-9))
+    if let Some(target) = shaping_target.filter(|target| target.raw.iter().any(|v| v.abs() > 1e-9))
     {
         let target_band = median(
             target
@@ -541,7 +583,7 @@ pub fn apply_virtual_bass_v2(
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(&a.0)))
         .map_or(0, |(index, _)| index);
-    for branch in branches {
+    for branch in &branches {
         let speaker = &mut hrir.speakers[branch.index];
         let left = speaker.left.as_mut().unwrap();
         let right = speaker.right.as_mut().unwrap();
@@ -558,12 +600,69 @@ pub fn apply_virtual_bass_v2(
             .map(|(high, bass)| high + bass)
             .collect();
     }
+
+    let mut harman = false;
+    let mut harman_replaced_room = false;
+    let mut harman_matches_room = false;
+    if options.target == VirtualBassTarget::Harman {
+        let room_shape = |frequency: f64| {
+            harman_room.map_or(0.0, |target| {
+                interp_log_clamped(
+                    &target.frequency,
+                    &target.raw,
+                    frequency.min(HARMAN_BASS_TOP),
+                ) - interp_log_clamped(&target.frequency, &target.raw, HARMAN_BASS_TOP)
+            })
+        };
+        let magnitude: Vec<_> = (0..=nf / 2)
+            .map(|k| {
+                let frequency = k as f64 * fs as f64 / nf as f64;
+                let gain_db = harman_bass_shelf_db(frequency) - room_shape(frequency);
+                10.0_f64.powf(gain_db / 20.0)
+            })
+            .collect();
+        let shape = room_tuning::minimum_phase(&magnitude, nf);
+        for branch in &branches {
+            let speaker = &mut hrir.speakers[branch.index];
+            for response in [
+                speaker.left.as_mut().unwrap(),
+                speaker.right.as_mut().unwrap(),
+            ] {
+                let mut padded = vec![0.0; nf];
+                padded[..n].copy_from_slice(&response.data);
+                let shaped: Vec<_> = fft::rfft(&padded)
+                    .iter()
+                    .zip(&shape)
+                    .map(|(sample, shape)| sample * *shape)
+                    .collect();
+                response.data = fft::irfft(&shaped, nf)[..n].to_vec();
+            }
+        }
+        harman = true;
+        if harman_room.is_some() {
+            let (room_db, change_db) = HARMAN_BASS_SHELF
+                .iter()
+                .filter(|(frequency, _)| (20.0..=HARMAN_BASS_TOP).contains(frequency))
+                .map(|(frequency, shelf)| {
+                    let room = room_shape(*frequency);
+                    (room.abs(), (shelf - room).abs())
+                })
+                .fold((0.0_f64, 0.0_f64), |(a, b), (room, change)| {
+                    (a.max(room), b.max(change))
+                });
+            harman_matches_room = change_db < 0.5;
+            harman_replaced_room = room_db >= 0.5 && !harman_matches_room;
+        }
+    }
     Ok(Some(VirtualBassReport {
         crossover: xo,
         band,
         level_db,
         delay_samples,
         target_shaped,
+        harman,
+        harman_replaced_room,
+        harman_matches_room,
     }))
 }
 

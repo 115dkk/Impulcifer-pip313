@@ -173,6 +173,10 @@ interface ProcessingRequest {
      "manual" uses vbass_freq; "legacy" is the 2.x method. Without vbass_mode, a given vbass_freq
      means "manual". */
   vbass_mode?: VbassMode;
+  /* 3.24.0 (ADR 0021). "standard" (default) is the virtual bass above; "harman" puts the Harman
+     in-room loudspeaker bass shelf on the response below 300 Hz in place of the room target's bass.
+     Not with vbass_mode "legacy". */
+  vbass_target?: VbassTarget;
   /* 3.x only (ADR 0007). "auto" writes a format's channel-order file when all its speakers are
      measured, "none" writes none, and a comma-separated list of format ids ("22.2,30.2") also
      writes those formats with missing speakers silent. */
@@ -185,6 +189,7 @@ interface ProcessingRequest {
   confirm_warnings?: boolean;
 }
 type VbassMode = "auto" | "manual" | "legacy";
+type VbassTarget = "standard" | "harman";
 type RoomRange = "legacy" | "modes" | "schroeder" | "extreme";
 type RoomMode = "eq" | "tuning" | "tuning2";
 /* Tuning 2's filter choice in the form; "custom" is sent as its latency in ms. */

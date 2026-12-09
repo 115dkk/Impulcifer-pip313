@@ -19,7 +19,7 @@ use crate::{
         room::{RoomCorrection, RoomFrs},
     },
     virtual_bass::{
-        VirtualBassMode, VirtualBassOptions, VirtualBassPlan, VirtualBassReport,
+        VirtualBassMode, VirtualBassOptions, VirtualBassPlan, VirtualBassReport, VirtualBassTarget,
         VirtualBassV2Options, apply_virtual_bass, apply_virtual_bass_v2,
     },
 };
@@ -430,6 +430,9 @@ pub fn run_pipeline(
                         apply_virtual_bass_v2(
                             &mut hrir,
                             &VirtualBassV2Options {
+                                target: VirtualBassTarget::parse(&config.vbass_target).ok_or_else(
+                                    || DspError::InvalidArgument("invalid vbass_target".into()),
+                                )?,
                                 crossover,
                                 head_ms: config.head_ms,
                                 hp_freq: config.vbass_hp,
@@ -442,6 +445,7 @@ pub fn run_pipeline(
                                     .map(|r| &r.frs)
                                     .filter(|frs| frs.term == crate::stages::room::RoomTerm::Gain),
                                 room_target: plan.room_target.as_ref(),
+                                room_correction_target: plan.room_correction_target.as_ref(),
                             },
                         )?
                     } else {

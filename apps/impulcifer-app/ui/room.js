@@ -513,19 +513,55 @@ function vbassModeHint(mode) {
   }
 }
 
+/* The bass target (ADR 0021) is a two-way radio group like the room mode:
+   Standard is today's virtual bass, Harman follows the Harman in-room
+   loudspeaker target below 300 Hz. */
+
+/** @type {readonly VbassTarget[]} */
+const VBASS_TARGETS = ["standard", "harman"];
+
+/** @param {unknown} value @returns {value is VbassTarget} */
+function isVbassTarget(value) {
+  return typeof value === "string" && VBASS_TARGETS.some((target) => target === value);
+}
+
+/** @returns {VbassTarget} */
+function vbassTarget() {
+  return VBASS_TARGETS.find((target) => $(`bf-vbass-target-${target}`).getAttribute("aria-checked") === "true") ?? "standard";
+}
+
+/** @param {VbassTarget} target @param {boolean} [focus] */
+function setVbassTarget(target, focus = false) {
+  for (const name of VBASS_TARGETS) {
+    const button = $(`bf-vbass-target-${name}`);
+    button.setAttribute("aria-checked", String(name === target));
+    button.tabIndex = name === target ? 0 : -1;
+  }
+  if (focus) $(`bf-vbass-target-${target}`).focus();
+  updateVbassRows();
+}
+
+/** @param {VbassTarget} target */
+function vbassTargetHint(target) {
+  return target === "harman" ? t("tooltip_vbass_target_harman") : t("tooltip_vbass_target_standard");
+}
+
 /* Automatic picks the crossover itself, so the frequency row shows only for
-   the other two; the tooltip follows the choice. */
+   the other two. Legacy (2.x) has no bass target, so that row hides with it.
+   Both tooltips follow their choice. */
 function updateVbassRows() {
   const mode = vbassMode();
   $("bf-vbass-freq-row").hidden = mode === "auto";
   $("bf-vbass-mode-tip").textContent = vbassModeHint(mode);
+  $("bf-vbass-target-row").hidden = mode === "legacy";
+  $("bf-vbass-target-tip").textContent = vbassTargetHint(vbassTarget());
 }
 
 function applyVbassDefaults() {
   const defaults = state.brirDefaults;
   el("bf-vbass-mode", HTMLSelectElement).value = isVbassMode(defaults.vbass_mode) ? defaults.vbass_mode : "auto";
   el("bf-vbass-freq", HTMLInputElement).value = String(brirDefault("vbass_freq", 250));
-  updateVbassRows();
+  setVbassTarget(isVbassTarget(defaults.vbass_target) ? defaults.vbass_target : "standard");
 }
 
 /* The room and virtual bass settings from bootstrap's defaults. */
@@ -563,6 +599,8 @@ function addVbassArgs(args) {
   args.vbass_mode = mode;
   // Automatic finds its own crossover, so there is no frequency to send.
   if (mode !== "auto") args.vbass_freq = Math.max(30, Math.min(500, Math.trunc(numOr("bf-vbass-freq", brirDefault("vbass_freq", 250)))));
+  // The service refuses a bass target with the 2.x method, whose row is hidden.
+  if (mode !== "legacy") args.vbass_target = vbassTarget();
   args.vbass_hp = numOr("bf-vbass-hp", brirDefault("vbass_hp", 15.0));
   args.vbass_polarity = val("bf-vbass-polarity");
 }
@@ -577,6 +615,30 @@ function addRoomAndVbassArgs(args) {
 /* The room and virtual bass listeners. A table input with `refresh`
    re-applies the rows: a select or checkbox when it changes, any other input
    as it is typed or dragged. */
+/* A radio group of segment buttons: a click chooses, the arrows move the
+   choice itself and wrap at the ends, Home and End go to the first and last. */
+/**
+ * @template {string} T
+ * @param {readonly T[]} values @param {(value: T) => string} id
+ * @param {(value: T, focus?: boolean) => void} choose
+ */
+function wireRadioGroup(values, id, choose) {
+  values.forEach((value, index) => {
+    const button = $(id(value));
+    button.addEventListener("click", () => choose(value));
+    button.addEventListener("keydown", (event) => {
+      const last = values.length - 1;
+      const next = index === last ? 0 : index + 1;
+      const previous = index === 0 ? last : index - 1;
+      /** @type {Record<string, number>} */
+      const moves = { ArrowRight: next, ArrowDown: next, ArrowLeft: previous, ArrowUp: previous, Home: 0, End: last };
+      if (!Object.prototype.hasOwnProperty.call(moves, event.key)) return;
+      event.preventDefault();
+      choose(values[moves[event.key]], true);
+    });
+  });
+}
+
 function wireRoom() {
   for (const field of ROOM_FIELDS) {
     if (!field.refresh) continue;
@@ -584,21 +646,8 @@ function wireRoom() {
     const changes = input instanceof HTMLSelectElement || input.type === "checkbox";
     input.addEventListener(changes ? "change" : "input", updateRoomRows);
   }
-  ROOM_MODES.forEach((mode, index) => {
-    const button = $(`bf-room-mode-${mode}`);
-    button.addEventListener("click", () => setRoomMode(mode));
-    // Radio group: the arrows move the choice itself, wrapping at the ends.
-    button.addEventListener("keydown", (event) => {
-      const last = ROOM_MODES.length - 1;
-      const next = index === last ? 0 : index + 1;
-      const previous = index === 0 ? last : index - 1;
-      /** @type {Record<string, number>} */
-      const moves = { ArrowRight: next, ArrowDown: next, ArrowLeft: previous, ArrowUp: previous, Home: 0, End: last };
-      if (!Object.prototype.hasOwnProperty.call(moves, event.key)) return;
-      event.preventDefault();
-      setRoomMode(ROOM_MODES[moves[event.key]], true);
-    });
-  });
+  wireRadioGroup(ROOM_MODES, (mode) => `bf-room-mode-${mode}`, setRoomMode);
+  wireRadioGroup(VBASS_TARGETS, (target) => `bf-vbass-target-${target}`, setVbassTarget);
   // The second controls of two settings: Stable's limit checkbox replaces the limit, the auto box locks the delay.
   el("bf-room-phase-schroeder", HTMLInputElement).addEventListener("change", onRoomPhaseCheckbox);
   el("bf-room-tuning-delay-auto", HTMLInputElement).addEventListener("change", updateRoomRows);

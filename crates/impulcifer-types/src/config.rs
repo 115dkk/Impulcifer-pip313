@@ -75,6 +75,7 @@ pub struct ProcessingConfig {
     pub room_tuning2_mimo_early: f64,
     pub room_tuning2_mimo_ear_guard: bool,
     pub vbass_mode: String,
+    pub vbass_target: String,
     pub layout_files: String,
     pub missing_speakers: String,
     pub lfe_mode: String,
@@ -158,6 +159,7 @@ impl Default for ProcessingConfig {
             room_tuning2_mimo_early: 60.0,
             room_tuning2_mimo_ear_guard: false,
             vbass_mode: "auto".into(),
+            vbass_target: "standard".into(),
             layout_files: "auto".into(),
             missing_speakers: "silent".into(),
             lfe_mode: "none".into(),
@@ -227,7 +229,7 @@ pub const FIELD_NAMES: [&str; 33] = [
 ];
 
 /// 3.x-only options, separate from the frozen 2.x dataclass surface.
-pub const EXTENSION_FIELD_NAMES: [&str; 45] = [
+pub const EXTENSION_FIELD_NAMES: [&str; 46] = [
     "room_range",
     "room_volume",
     "schroeder_freq",
@@ -246,6 +248,7 @@ pub const EXTENSION_FIELD_NAMES: [&str; 45] = [
     "room_tuning2_fsiso",
     "room_tuning2_mimo_low",
     "vbass_mode",
+    "vbass_target",
     "layout_files",
     "missing_speakers",
     "lfe_mode",
@@ -528,6 +531,15 @@ impl ProcessingConfig {
         }
         if !["auto", "manual", "legacy"].contains(&self.vbass_mode.as_str()) {
             return Err(invalid("vbass_mode", "must be auto, manual or legacy"));
+        }
+        if !["standard", "harman"].contains(&self.vbass_target.as_str()) {
+            return Err(invalid("vbass_target", "must be standard or harman"));
+        }
+        if self.vbass_target == "harman" && self.vbass_mode == "legacy" {
+            return Err(invalid(
+                "vbass_target",
+                "harman requires vbass_mode auto or manual",
+            ));
         }
         crate::layouts::LayoutFiles::parse(&self.layout_files)
             .map_err(|reason| invalid("layout_files", &reason))?;
