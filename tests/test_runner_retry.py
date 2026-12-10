@@ -221,6 +221,7 @@ class FakeGitHub:
         )
         self.reruns.append(attempt)
         self.index += 1
+        return True
 
     def dispatch(self, workflow_file, ref, run_id):
         self.dispatches.append((workflow_file, ref, run_id))
@@ -349,6 +350,65 @@ class FollowTests(unittest.TestCase):
         )
         self.assertEqual(gh.reruns, [])
 
+    def failing_reruns(self, gh, failures):
+        """Make the first ``failures`` re-run requests fail transiently."""
+        real = gh.rerun_failed_jobs
+        left = {"n": failures}
+
+        def rerun(run_id, attempt):
+            if left["n"]:
+                left["n"] -= 1
+                gh.failed_requests = getattr(gh, "failed_requests", 0) + 1
+                raise runner_retry.ApiError("HTTP 502", True)
+            return real(run_id, attempt)
+
+        gh.rerun_failed_jobs = rerun
+
+    def test_failed_request_is_asked_again_after_judging_again(self):
+        gh = FakeGitHub(["capacity_single", "success"])
+        self.failing_reruns(gh, 2)
+        clock = Clock()
+        self.assertEqual(self.follow(gh, clock), 0)
+        self.assertEqual(gh.reruns, [1])
+        self.assertEqual(gh.failed_requests, 2)
+        self.assertEqual(clock.sleeps[:2], [10, 20])
+
+    def test_newer_run_after_a_failed_request_cancels_the_re_run(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+        self.failing_reruns(gh, 1)
+        clock = Clock()
+        original_sleep = clock.sleep
+
+        def sleep(seconds):
+            original_sleep(seconds)
+            if seconds == 10:
+                gh._superseded = True  # a newer push arrived after the failure
+
+        self.assertEqual(
+            runner_retry.follow(gh, 1, "runner-retry.yml", "master", sleep, clock), 0
+        )
+        self.assertEqual(gh.reruns, [])
+
+    def test_gives_up_after_repeated_failed_requests(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+        self.failing_reruns(gh, runner_retry.RERUN_TRIES)
+        with self.assertRaises(runner_retry.ApiError):
+            self.follow(gh, Clock())
+        self.assertEqual(gh.failed_requests, runner_retry.RERUN_TRIES)
+        self.assertEqual(gh.reruns, [])
+
+    def test_refused_request_is_not_asked_again(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+
+        def refused(run_id, attempt):
+            gh.failed_requests = getattr(gh, "failed_requests", 0) + 1
+            raise runner_retry.ApiError("HTTP 403", False)
+
+        gh.rerun_failed_jobs = refused
+        with self.assertRaises(runner_retry.ApiError):
+            self.follow(gh, Clock())
+        self.assertEqual(gh.failed_requests, 1)
+
     def test_hands_over_before_the_job_time_limit(self):
         gh = FakeGitHub(["capacity_single"] * runner_retry.MAX_ATTEMPT)
         clock = Clock()
@@ -379,15 +439,29 @@ class ClientTests(unittest.TestCase):
     def test_open_pull_request_is_found_from_the_commit(self):
         run, _, _ = load("real_failure")  # its pull_requests list is empty
         self.assertEqual(run["pull_requests"], [])
-        gh, calls = self.client([[{"state": "open"}]])
-        self.assertTrue(gh.pr_open(run))
+        head = {"ref": run["head_branch"], "repo": {"id": 1}}
+        gh, calls = self.client([[{"state": "open", "head": head}]])
+        self.assertTrue(gh.pr_open(dict(run, head_repository={"id": 1})))
         self.assertEqual(calls[0][1], f"commits/{run['head_sha']}/pulls?per_page=100")
 
     def test_closed_or_unknown_pull_request_is_not_open(self):
         run, _, _ = load("real_failure")
-        for answer in ([{"state": "closed"}], []):
+        head = {"ref": run["head_branch"], "repo": {"id": 1}}
+        for answer in ([{"state": "closed", "head": head}], []):
             with self.subTest(answer):
                 gh, _ = self.client([answer])
+                self.assertFalse(gh.pr_open(run))
+
+    def test_open_pull_request_from_another_branch_does_not_count(self):
+        # The same commit opened again from another branch (or another fork)
+        # keeps an open pull request after the run's own one is closed.
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        branch = {"ref": "copy", "repo": {"id": 1}}
+        fork = {"ref": run["head_branch"], "repo": {"id": 2}}
+        for head in (branch, fork):
+            with self.subTest(head):
+                gh, _ = self.client([[{"state": "open", "head": head}]])
                 self.assertFalse(gh.pr_open(run))
 
     def test_push_run_has_no_pull_request(self):
@@ -413,31 +487,50 @@ class ClientTests(unittest.TestCase):
         gh, _ = self.client([{"workflow_runs": [other, older]}])
         self.assertFalse(gh.superseded(run))
 
+    def test_newer_run_on_a_later_page_supersedes(self):
+        # Another fork's pull requests from a branch of the same name fill the
+        # first page; this repository's newer run is on the second.
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        number = run["run_number"]
+        others = [
+            {"run_number": number + 200 - i, "head_repository": {"id": 2}}
+            for i in range(100)
+        ]
+        ours = {"run_number": number + 1, "head_repository": {"id": 1}}
+        gh, calls = self.client([{"workflow_runs": others}, {"workflow_runs": [ours]}])
+        self.assertTrue(gh.superseded(run))
+        self.assertIn("page=2", calls[1][1])
+
+    def test_pages_stop_at_an_older_run(self):
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        number = run["run_number"]
+        page = [
+            {"run_number": number + 99 - i, "head_repository": {"id": 2}}
+            for i in range(100)
+        ]  # ends with this run's own number
+        gh, calls = self.client([{"workflow_runs": page}])
+        self.assertFalse(gh.superseded(run))
+        self.assertEqual(len(calls), 1)
+
     def test_lost_answer_to_a_re_run_is_not_sent_again(self):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("timed out", True)
         started = dict(run, run_attempt=13, status="queued")
         gh, calls = self.client([run, lost, started])
-        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertTrue(gh.rerun_failed_jobs(run["id"], 12))
         self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
         self.assertFalse(calls[1][2], "the re-run must not be retried blindly")
 
-    def test_failed_re_run_is_sent_again_while_the_attempt_stands(self):
+    def test_failed_re_run_is_raised_while_the_attempt_stands(self):
+        # The caller judges the run again before asking again.
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("HTTP 502", True)
-        gh, calls = self.client([run, lost, run, run, None])
-        gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET", "POST"])
-
-    def test_no_second_request_when_another_attempt_began_meanwhile(self):
-        # Someone re-ran the run while this one waited after a transient error,
-        # and that attempt failed on its own; it must be judged, not re-run.
-        run, _, _ = load("capacity_single")
-        lost = runner_retry.ApiError("HTTP 502", True)
-        theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
-        gh, calls = self.client([run, lost, run, theirs])
-        gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET"])
+        gh, calls = self.client([run, lost, run])
+        with self.assertRaises(runner_retry.ApiError):
+            gh.rerun_failed_jobs(run["id"], 12)
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
 
     def test_no_request_when_another_attempt_began_after_the_judgement(self):
         # GitHub re-runs the latest attempt, so a re-run judged on attempt 12
@@ -445,7 +538,7 @@ class ClientTests(unittest.TestCase):
         run, _, _ = load("capacity_single")
         theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
         gh, calls = self.client([theirs])
-        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertFalse(gh.rerun_failed_jobs(run["id"], 12))
         self.assertEqual([c[0] for c in calls], ["GET"])
 
     def test_refused_re_run_raises(self):
