@@ -1,0 +1,65 @@
+name: Runner capacity retry
+
+# GitHub's hosted macOS arm64 runners have been short since November 2026. A
+# job that gets none waits about 15 minutes and is cancelled with "The job was
+# not acquired by Runner of type hosted even after multiple attempts"; nothing
+# in it ran. This workflow re-runs the failed jobs of such a run until they get
+# runners, up to GitHub's limit of 50 re-runs per run, and leaves every other
+# failure alone. The rules are in .github/scripts/runner_retry.py.
+#
+# Re-runs made with GITHUB_TOKEN start no workflow, so one job follows the run
+# through all of its attempts and, before its time limit, dispatches this
+# workflow again with the run id. The concurrency group keeps one follower per
+# run. Only the run id comes from the triggering run: the script is checked out
+# from this workflow's own ref (the default branch), never from the run's head.
+#
+# To follow a run by hand, run this workflow with the run's id; dry_run reports
+# the decision without waiting or re-running.
+
+on:
+  workflow_run:
+    # Every workflow with a job on a GitHub-hosted macOS runner, by name.
+    workflows: [Rust, Release 3.x, WebView Backend Validation, Release Pipeline, Build macOS Distribution]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Id of the workflow run to follow
+        required: true
+      dry_run:
+        description: Report the decision without waiting or re-running
+        type: boolean
+        default: false
+
+permissions:
+  actions: write # re-run failed jobs, dispatch the hand-over
+  checks: read # read the annotations that say why a job was cancelled
+  contents: read # check out the script
+  pull-requests: read # tell whether the run's pull request is still open
+
+concurrency:
+  # One follower per run. A dry run gets its own group so that it never
+  # replaces a pending hand-over.
+  group: runner-retry-${{ github.event.workflow_run.id || inputs.run_id }}${{ inputs.dry_run && '-dry-run' || '' }}
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Follow the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--run-id "$RUN_ID")
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          python3 -I .github/scripts/runner_retry.py "${args[@]}"

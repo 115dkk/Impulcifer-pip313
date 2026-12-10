@@ -1,0 +1,133 @@
+{
+  "run": {
+    "conclusion": "failure",
+    "event": "pull_request",
+    "head_branch": "claude/ci-ubuntu-2604",
+    "head_sha": "ac9bebbf8dbefe9214749f36b60c51f3e2e1ba8c",
+    "id": 43013965088,
+    "name": "Rust",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_number": 242,
+    "status": "completed",
+    "workflow_id": 352147633
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130500271736",
+      "conclusion": "success",
+      "id": 130500271736,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "JS type check + contracts",
+      "runner_id": 1000071558,
+      "runner_name": "GitHub Actions 1000071558",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130500272054",
+      "conclusion": "success",
+      "id": 130500272054,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "fmt + clippy + gates",
+      "runner_id": 1000071562,
+      "runner_name": "GitHub Actions 1000071562",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187317",
+      "conclusion": "success",
+      "id": 130501187317,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "python wheel (windows-latest)",
+      "runner_id": 1000071578,
+      "runner_name": "GitHub Actions 1000071578",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187339",
+      "conclusion": "failure",
+      "id": 130501187339,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000071576,
+      "runner_name": "GitHub Actions 1000071576",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187346",
+      "conclusion": "success",
+      "id": 130501187346,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "cargo test (macos-latest)",
+      "runner_id": 1000071577,
+      "runner_name": "GitHub Actions 1000071577",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187360",
+      "conclusion": "success",
+      "id": 130501187360,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python sdist builds with pip",
+      "runner_id": 1000071574,
+      "runner_name": "GitHub Actions 1000071574",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187432",
+      "conclusion": "success",
+      "id": 130501187432,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python wheel (ubuntu-latest)",
+      "runner_id": 1000071575,
+      "runner_name": "GitHub Actions 1000071575",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/130501187562",
+      "conclusion": "success",
+      "id": 130501187562,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000071579,
+      "runner_name": "GitHub Actions 1000071579",
+      "status": "completed",
+      "steps": 11
+    }
+  ],
+  "annotations": {
+    "130501187339": [
+      {
+        "annotation_level": "failure",
+        "message": "Process completed with exit code 101."
+      },
+      {
+        "annotation_level": "notice",
+        "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\""
+      }
+    ]
+  }
+}

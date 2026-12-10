@@ -1,0 +1,147 @@
+{
+  "run": {
+    "conclusion": "cancelled",
+    "event": "pull_request",
+    "head_branch": "claude/android-option-sheet",
+    "head_sha": "5b8b79ded86ed7808a929158e2baf0fca93cdfec",
+    "id": 43788587652,
+    "name": "Rust",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_number": 271,
+    "status": "completed",
+    "workflow_id": 352147633
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133041668376",
+      "conclusion": "success",
+      "id": 133041668376,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "JS type check + contracts",
+      "runner_id": 1000074685,
+      "runner_name": "GitHub Actions 1000074685",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133041668560",
+      "conclusion": "success",
+      "id": 133041668560,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "fmt + clippy + gates",
+      "runner_id": 1000074686,
+      "runner_name": "GitHub Actions 1000074686",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682814",
+      "conclusion": "success",
+      "id": 133042682814,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "python wheel (windows-latest)",
+      "runner_id": 1000074707,
+      "runner_name": "GitHub Actions 1000074707",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682833",
+      "conclusion": "success",
+      "id": 133042682833,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python sdist builds with pip",
+      "runner_id": 1000074705,
+      "runner_name": "GitHub Actions 1000074705",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682834",
+      "conclusion": "cancelled",
+      "id": 133042682834,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000074708,
+      "runner_name": "GitHub Actions 1000074708",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682847",
+      "conclusion": "success",
+      "id": 133042682847,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python wheel (ubuntu-latest)",
+      "runner_id": 1000074703,
+      "runner_name": "GitHub Actions 1000074703",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682848",
+      "conclusion": "success",
+      "id": 133042682848,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "cargo test (macos-latest)",
+      "runner_id": 1000074706,
+      "runner_name": "GitHub Actions 1000074706",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/133042682897",
+      "conclusion": "cancelled",
+      "id": 133042682897,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000074704,
+      "runner_name": "GitHub Actions 1000074704",
+      "status": "completed",
+      "steps": 14
+    }
+  ],
+  "annotations": {
+    "133042682834": [
+      {
+        "annotation_level": "failure",
+        "message": "Canceling since a higher priority waiting request for rust-refs/pull/322/merge exists"
+      },
+      {
+        "annotation_level": "failure",
+        "message": "The operation was canceled."
+      }
+    ],
+    "133042682897": [
+      {
+        "annotation_level": "failure",
+        "message": "Canceling since a higher priority waiting request for rust-refs/pull/322/merge exists"
+      },
+      {
+        "annotation_level": "failure",
+        "message": "The operation was canceled."
+      },
+      {
+        "annotation_level": "notice",
+        "message": "\"The ubuntu-latest label will migrate to Ubuntu 26 beginning October 19, 2026. For more information, see https://github.com/actions/runner-images/issues/14748\""
+      }
+    ]
+  }
+}

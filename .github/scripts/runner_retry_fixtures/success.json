@@ -1,0 +1,122 @@
+{
+  "run": {
+    "conclusion": "success",
+    "event": "push",
+    "head_branch": "master",
+    "head_sha": "dc96b18a91c1272058d46b94c2c948174c707c81",
+    "id": 48310582279,
+    "name": "Rust",
+    "pull_requests": [],
+    "run_attempt": 13,
+    "run_number": 279,
+    "status": "completed",
+    "workflow_id": 352147633
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832062057",
+      "conclusion": "success",
+      "id": 148832062057,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "cargo test (macos-latest)",
+      "runner_id": 1000088206,
+      "runner_name": "GitHub Actions 1000088206",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832062619",
+      "conclusion": "success",
+      "id": 148832062619,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "JS type check + contracts",
+      "runner_id": 1000088096,
+      "runner_name": "GitHub Actions 1000088096",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832063022",
+      "conclusion": "success",
+      "id": 148832063022,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python wheel (ubuntu-latest)",
+      "runner_id": 1000088112,
+      "runner_name": "GitHub Actions 1000088112",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832063583",
+      "conclusion": "success",
+      "id": 148832063583,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "fmt + clippy + gates",
+      "runner_id": 1000088097,
+      "runner_name": "GitHub Actions 1000088097",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832063808",
+      "conclusion": "success",
+      "id": 148832063808,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python sdist builds with pip",
+      "runner_id": 1000088111,
+      "runner_name": "GitHub Actions 1000088111",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832114797",
+      "conclusion": "success",
+      "id": 148832114797,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "python wheel (windows-latest)",
+      "runner_id": 1000088115,
+      "runner_name": "GitHub Actions 1000088115",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832122829",
+      "conclusion": "success",
+      "id": 148832122829,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000088114,
+      "runner_name": "GitHub Actions 1000088114",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148832123753",
+      "conclusion": "success",
+      "id": 148832123753,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000088113,
+      "runner_name": "GitHub Actions 1000088113",
+      "status": "completed",
+      "steps": 14
+    }
+  ],
+  "annotations": {}
+}
