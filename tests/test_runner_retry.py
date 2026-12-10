@@ -240,6 +240,15 @@ class Clock:
 
 
 class FollowTests(unittest.TestCase):
+    def setUp(self):
+        # Keep the follower's report lines out of the test output.
+        self.lines = []
+        self._report = runner_retry.report
+        runner_retry.report = self.lines.append
+
+    def tearDown(self):
+        runner_retry.report = self._report
+
     def follow(self, gh, clock):
         return runner_retry.follow(
             gh, 1, "runner-retry.yml", "master", clock.sleep, clock
