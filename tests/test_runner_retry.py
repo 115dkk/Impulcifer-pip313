@@ -439,15 +439,29 @@ class ClientTests(unittest.TestCase):
     def test_open_pull_request_is_found_from_the_commit(self):
         run, _, _ = load("real_failure")  # its pull_requests list is empty
         self.assertEqual(run["pull_requests"], [])
-        gh, calls = self.client([[{"state": "open"}]])
-        self.assertTrue(gh.pr_open(run))
+        head = {"ref": run["head_branch"], "repo": {"id": 1}}
+        gh, calls = self.client([[{"state": "open", "head": head}]])
+        self.assertTrue(gh.pr_open(dict(run, head_repository={"id": 1})))
         self.assertEqual(calls[0][1], f"commits/{run['head_sha']}/pulls?per_page=100")
 
     def test_closed_or_unknown_pull_request_is_not_open(self):
         run, _, _ = load("real_failure")
-        for answer in ([{"state": "closed"}], []):
+        head = {"ref": run["head_branch"], "repo": {"id": 1}}
+        for answer in ([{"state": "closed", "head": head}], []):
             with self.subTest(answer):
                 gh, _ = self.client([answer])
+                self.assertFalse(gh.pr_open(run))
+
+    def test_open_pull_request_from_another_branch_does_not_count(self):
+        # The same commit opened again from another branch (or another fork)
+        # keeps an open pull request after the run's own one is closed.
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        branch = {"ref": "copy", "repo": {"id": 1}}
+        fork = {"ref": run["head_branch"], "repo": {"id": 2}}
+        for head in (branch, fork):
+            with self.subTest(head):
+                gh, _ = self.client([[{"state": "open", "head": head}]])
                 self.assertFalse(gh.pr_open(run))
 
     def test_push_run_has_no_pull_request(self):

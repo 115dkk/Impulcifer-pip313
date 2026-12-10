@@ -284,17 +284,28 @@ class GitHub:
         return False
 
     def pr_open(self, run: dict) -> bool | None:
-        """Whether an open pull request still has the run's head commit.
+        """Whether an open pull request from the run's branch has its head commit.
 
         The run's own ``pull_requests`` list is empty once its pull request is
         closed (and always for a fork's), so ask which pull requests have the
         commit: GitHub lists the open ones, and for a commit on the default
-        branch the merged one.
+        branch the merged one. Another pull request may carry the same commit
+        from another branch, so only one from the run's branch and head
+        repository counts.
         """
         if run.get("event") != "pull_request" or not run.get("head_sha"):
             return None
+        head_repo = (run.get("head_repository") or {}).get("id")
         pulls = self.request("GET", f"commits/{run['head_sha']}/pulls?per_page=100")
-        return any(p.get("state") == "open" for p in pulls or [])
+        return any(
+            p.get("state") == "open"
+            and (p.get("head") or {}).get("ref") == run.get("head_branch")
+            and (
+                head_repo is None
+                or ((p.get("head") or {}).get("repo") or {}).get("id") == head_repo
+            )
+            for p in pulls or []
+        )
 
     def rerun_failed_jobs(self, run_id: int, attempt: int) -> bool:
         """Ask once for a re-run of attempt ``attempt``'s failed jobs.
