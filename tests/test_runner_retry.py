@@ -417,17 +417,17 @@ class ClientTests(unittest.TestCase):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("timed out", True)
         started = dict(run, run_attempt=13, status="queued")
-        gh, calls = self.client([lost, started])
+        gh, calls = self.client([run, lost, started])
         gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["POST", "GET"])
-        self.assertFalse(calls[0][2], "the re-run must not be retried blindly")
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
+        self.assertFalse(calls[1][2], "the re-run must not be retried blindly")
 
     def test_failed_re_run_is_sent_again_while_the_attempt_stands(self):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("HTTP 502", True)
-        gh, calls = self.client([lost, run, run, None])
+        gh, calls = self.client([run, lost, run, run, None])
         gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["POST", "GET", "GET", "POST"])
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET", "POST"])
 
     def test_no_second_request_when_another_attempt_began_meanwhile(self):
         # Someone re-ran the run while this one waited after a transient error,
@@ -435,14 +435,23 @@ class ClientTests(unittest.TestCase):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("HTTP 502", True)
         theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
-        gh, calls = self.client([lost, run, theirs])
+        gh, calls = self.client([run, lost, run, theirs])
         gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["POST", "GET", "GET"])
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET"])
+
+    def test_no_request_when_another_attempt_began_after_the_judgement(self):
+        # GitHub re-runs the latest attempt, so a re-run judged on attempt 12
+        # must not reach an attempt 13 that someone started and that failed.
+        run, _, _ = load("capacity_single")
+        theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
+        gh, calls = self.client([theirs])
+        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertEqual([c[0] for c in calls], ["GET"])
 
     def test_refused_re_run_raises(self):
         run, _, _ = load("capacity_single")
         refused = runner_retry.ApiError("HTTP 403", False)
-        gh, _ = self.client([refused, run])
+        gh, _ = self.client([run, refused, run])
         with self.assertRaises(runner_retry.ApiError):
             gh.rerun_failed_jobs(run["id"], 12)
 

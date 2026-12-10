@@ -280,20 +280,17 @@ class GitHub:
     def rerun_failed_jobs(self, run_id: int, attempt: int) -> None:
         """Ask for a re-run of attempt ``attempt``'s failed jobs, at most once.
 
-        When the answer is lost, the run itself tells whether GitHub took the
-        request: a new attempt has started. Only if it has not is the request
-        sent again, and only if the run is still at that attempt and completed
-        right before; otherwise the caller judges whatever attempt is there.
+        GitHub re-runs the failed jobs of the run's latest attempt, whatever
+        attempt was judged, so every request is sent only if the run is still
+        at ``attempt`` and completed right before; otherwise the caller judges
+        whatever attempt is there. When an answer is lost, the run itself tells
+        whether GitHub took the request: a new attempt has started.
         """
         delay = 10
         for tries in range(1, 7):
-            if tries > 1:
-                run = self.run(run_id)
-                if (
-                    int(run["run_attempt"]) != attempt
-                    or run.get("status") != "completed"
-                ):
-                    return
+            run = self.run(run_id)
+            if int(run["run_attempt"]) != attempt or run.get("status") != "completed":
+                return
             try:
                 self.request(
                     "POST", f"actions/runs/{run_id}/rerun-failed-jobs", retry=False
