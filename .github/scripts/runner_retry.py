@@ -54,6 +54,8 @@ HANDOFF_SECONDS = 320 * 60
 HANDOFF_MARGIN_SECONDS = 35 * 60
 # Failed re-run requests in a row before the follower gives up.
 RERUN_TRIES = 6
+# Pages of 100 runs read when looking for a newer run of the same branch.
+SUPERSEDED_PAGES = 10
 
 
 def wait_minutes(attempt: int) -> int:
@@ -247,24 +249,39 @@ class GitHub:
 
         The ``branch`` filter matches the branch name only, so two forks'
         pull requests from branches of the same name would look alike; the
-        newer run must also come from the same head repository.
+        newer run must also come from the same head repository. Runs come
+        newest first, so the pages are read until one reaches a run that is
+        not newer than this one.
         """
         if run.get("event") not in ("push", "pull_request") or not run.get(
             "head_branch"
         ):
             return False
-        query = urllib.parse.urlencode(
-            {"branch": run["head_branch"], "event": run["event"], "per_page": 20}
-        )
-        data = self.request(
-            "GET", f"actions/workflows/{run['workflow_id']}/runs?{query}"
-        )
         head_repo = (run.get("head_repository") or {}).get("id")
-        return any(
-            r["run_number"] > run["run_number"]
-            and (r.get("head_repository") or {}).get("id") == head_repo
-            for r in data.get("workflow_runs", [])
-        )
+        for page in range(1, SUPERSEDED_PAGES + 1):
+            query = urllib.parse.urlencode(
+                {
+                    "branch": run["head_branch"],
+                    "event": run["event"],
+                    "per_page": 100,
+                    "page": page,
+                }
+            )
+            data = self.request(
+                "GET", f"actions/workflows/{run['workflow_id']}/runs?{query}"
+            )
+            runs = data.get("workflow_runs", [])
+            if any(
+                r["run_number"] > run["run_number"]
+                and (r.get("head_repository") or {}).get("id") == head_repo
+                for r in runs
+            ):
+                return True
+            if len(runs) < 100 or any(
+                r["run_number"] <= run["run_number"] for r in runs
+            ):
+                return False
+        return False
 
     def pr_open(self, run: dict) -> bool | None:
         """Whether an open pull request still has the run's head commit.

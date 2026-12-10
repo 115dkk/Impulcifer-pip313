@@ -473,6 +473,33 @@ class ClientTests(unittest.TestCase):
         gh, _ = self.client([{"workflow_runs": [other, older]}])
         self.assertFalse(gh.superseded(run))
 
+    def test_newer_run_on_a_later_page_supersedes(self):
+        # Another fork's pull requests from a branch of the same name fill the
+        # first page; this repository's newer run is on the second.
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        number = run["run_number"]
+        others = [
+            {"run_number": number + 200 - i, "head_repository": {"id": 2}}
+            for i in range(100)
+        ]
+        ours = {"run_number": number + 1, "head_repository": {"id": 1}}
+        gh, calls = self.client([{"workflow_runs": others}, {"workflow_runs": [ours]}])
+        self.assertTrue(gh.superseded(run))
+        self.assertIn("page=2", calls[1][1])
+
+    def test_pages_stop_at_an_older_run(self):
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        number = run["run_number"]
+        page = [
+            {"run_number": number + 99 - i, "head_repository": {"id": 2}}
+            for i in range(100)
+        ]  # ends with this run's own number
+        gh, calls = self.client([{"workflow_runs": page}])
+        self.assertFalse(gh.superseded(run))
+        self.assertEqual(len(calls), 1)
+
     def test_lost_answer_to_a_re_run_is_not_sent_again(self):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("timed out", True)
