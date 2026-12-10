@@ -373,6 +373,7 @@ class ClientTests(unittest.TestCase):
             return answer
 
         gh.request = request
+        gh.sleep = lambda seconds: None
         return gh, calls
 
     def test_open_pull_request_is_found_from_the_commit(self):
@@ -420,6 +421,23 @@ class ClientTests(unittest.TestCase):
         gh.rerun_failed_jobs(run["id"], 12)
         self.assertEqual([c[0] for c in calls], ["POST", "GET"])
         self.assertFalse(calls[0][2], "the re-run must not be retried blindly")
+
+    def test_failed_re_run_is_sent_again_while_the_attempt_stands(self):
+        run, _, _ = load("capacity_single")
+        lost = runner_retry.ApiError("HTTP 502", True)
+        gh, calls = self.client([lost, run, run, None])
+        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertEqual([c[0] for c in calls], ["POST", "GET", "GET", "POST"])
+
+    def test_no_second_request_when_another_attempt_began_meanwhile(self):
+        # Someone re-ran the run while this one waited after a transient error,
+        # and that attempt failed on its own; it must be judged, not re-run.
+        run, _, _ = load("capacity_single")
+        lost = runner_retry.ApiError("HTTP 502", True)
+        theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
+        gh, calls = self.client([lost, run, theirs])
+        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertEqual([c[0] for c in calls], ["POST", "GET", "GET"])
 
     def test_refused_re_run_raises(self):
         run, _, _ = load("capacity_single")
