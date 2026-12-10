@@ -1,0 +1,141 @@
+{
+  "run": {
+    "conclusion": "failure",
+    "event": "push",
+    "head_branch": "master",
+    "head_sha": "d4f6100e30d1a1ba0d3dc748b1a9af8b5956b6dc",
+    "id": 44175338220,
+    "name": "Rust",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_number": 275,
+    "status": "completed",
+    "workflow_id": 352147633
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134365060609",
+      "conclusion": "success",
+      "id": 134365060609,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "fmt + clippy + gates",
+      "runner_id": 1000075301,
+      "runner_name": "GitHub Actions 1000075301",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134365061260",
+      "conclusion": "success",
+      "id": 134365061260,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "JS type check + contracts",
+      "runner_id": 1000075302,
+      "runner_name": "GitHub Actions 1000075302",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155663",
+      "conclusion": "success",
+      "id": 134367155663,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python wheel (ubuntu-latest)",
+      "runner_id": 1000075327,
+      "runner_name": "GitHub Actions 1000075327",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155667",
+      "conclusion": "success",
+      "id": 134367155667,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python sdist builds with pip",
+      "runner_id": 1000075328,
+      "runner_name": "GitHub Actions 1000075328",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155760",
+      "conclusion": "success",
+      "id": 134367155760,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "python wheel (windows-latest)",
+      "runner_id": 1000075330,
+      "runner_name": "GitHub Actions 1000075330",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155788",
+      "conclusion": "cancelled",
+      "id": 134367155788,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "cargo test (macos-latest)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155805",
+      "conclusion": "success",
+      "id": 134367155805,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000075329,
+      "runner_name": "GitHub Actions 1000075329",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/134367155963",
+      "conclusion": "success",
+      "id": 134367155963,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000075331,
+      "runner_name": "GitHub Actions 1000075331",
+      "status": "completed",
+      "steps": 12
+    }
+  ],
+  "annotations": {
+    "134367155788": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ]
+  }
+}

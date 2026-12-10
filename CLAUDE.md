@@ -612,6 +612,8 @@ done
 
 ### 실패 시 대응
 
+macOS 잡이 러너를 받지 못해 취소된 것(체크 주석 "The job was not acquired by Runner of type hosted")은 코드 실패가 아니다. `runner-retry.yml`이 그 실행의 실패한 잡만 최대 50번 다시 돌리므로, 손으로 다시 돌리지 말고 그 워크플로의 실행을 지켜봐야 한다(손으로 돌린 것도 GitHub의 50번 한도에 들어간다). 50번을 다 쓰면 그 워크플로가 실패로 끝나니, 그때부터는 사람이 판단할 일이다. macOS 잡이 있는 워크플로를 새로 만들면 이름을 `runner-retry.yml`의 `workflows` 목록에 넣어야 한다(`tests/test_runner_retry.py`가 확인한다).
+
 CI 실패가 보고되면 다음 순서로 대응한다.
 
 1. **실패한 체크의 로그를 끝까지 읽는다.** `gh run view <run-id> --log-failed` 또는 체크 페이지의 stdout/stderr를 받아온다. 첫 번째 traceback / assertion 메시지뿐 아니라 그 위 컨텍스트까지 본다.

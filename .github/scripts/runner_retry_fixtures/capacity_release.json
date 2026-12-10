@@ -1,0 +1,182 @@
+{
+  "run": {
+    "conclusion": "failure",
+    "event": "push",
+    "head_branch": "master",
+    "head_sha": "dc96b18a91c1272058d46b94c2c948174c707c81",
+    "id": 48310582656,
+    "name": "Release 3.x",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_number": 79,
+    "status": "completed",
+    "workflow_id": 353030294
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326343300",
+      "conclusion": "success",
+      "id": 148326343300,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "Release gate (auto-bump + decision)",
+      "runner_id": 1000088085,
+      "runner_name": "GitHub Actions 1000088085",
+      "status": "completed",
+      "steps": 7
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326649830",
+      "conclusion": "success",
+      "id": 148326649830,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Android (Tauri APK)",
+      "runner_id": 1000088106,
+      "runner_name": "GitHub Actions 1000088106",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326649970",
+      "conclusion": "success",
+      "id": 148326649970,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Windows (Velopack)",
+      "runner_id": 1000088103,
+      "runner_name": "GitHub Actions 1000088103",
+      "status": "completed",
+      "steps": 10
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326649980",
+      "conclusion": "success",
+      "id": 148326649980,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Python wheels (windows-latest)",
+      "runner_id": 1000088104,
+      "runner_name": "GitHub Actions 1000088104",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326650033",
+      "conclusion": "cancelled",
+      "id": 148326650033,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "Python wheels (macos-latest)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326650044",
+      "conclusion": "cancelled",
+      "id": 148326650044,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "macOS (Tauri app + dmg)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326650051",
+      "conclusion": "success",
+      "id": 148326650051,
+      "labels": [
+        "ubuntu-22.04"
+      ],
+      "name": "Linux (Tauri AppImage)",
+      "runner_id": 1000088109,
+      "runner_name": "GitHub Actions 1000088109",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148326650126",
+      "conclusion": "success",
+      "id": 148326650126,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "Python wheels (ubuntu-latest)",
+      "runner_id": 1000088105,
+      "runner_name": "GitHub Actions 1000088105",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148332622262",
+      "conclusion": "success",
+      "id": 148332622262,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Upgrade check (2.x install to 3.x)",
+      "runner_id": 1000088120,
+      "runner_name": "GitHub Actions 1000088120",
+      "status": "completed",
+      "steps": 10
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148336825488",
+      "conclusion": "skipped",
+      "id": 148336825488,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "Create the GitHub Release",
+      "runner_id": null,
+      "runner_name": null,
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/148336829029",
+      "conclusion": "skipped",
+      "id": 148336829029,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "Publish to PyPI (project impulcifer-py313)",
+      "runner_id": null,
+      "runner_name": null,
+      "status": "completed",
+      "steps": 0
+    }
+  ],
+  "annotations": {
+    "148326650033": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ],
+    "148326650044": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ]
+  }
+}

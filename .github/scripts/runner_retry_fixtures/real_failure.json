@@ -1,0 +1,129 @@
+{
+  "run": {
+    "conclusion": "failure",
+    "event": "pull_request",
+    "head_branch": "claude/android-port",
+    "head_sha": "f1fed47efcdf241a7eb61c7aa9a1dcbb4c6ec7a0",
+    "id": 43683166685,
+    "name": "Rust",
+    "pull_requests": [],
+    "run_attempt": 1,
+    "run_number": 263,
+    "status": "completed",
+    "workflow_id": 352147633
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132717966058",
+      "conclusion": "success",
+      "id": 132717966058,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "JS type check + contracts",
+      "runner_id": 1000074047,
+      "runner_name": "GitHub Actions 1000074047",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132717966194",
+      "conclusion": "success",
+      "id": 132717966194,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "fmt + clippy + gates",
+      "runner_id": 1000074050,
+      "runner_name": "GitHub Actions 1000074050",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732813",
+      "conclusion": "success",
+      "id": 132718732813,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python sdist builds with pip",
+      "runner_id": 1000074065,
+      "runner_name": "GitHub Actions 1000074065",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732828",
+      "conclusion": "success",
+      "id": 132718732828,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "python wheel (ubuntu-latest)",
+      "runner_id": 1000074067,
+      "runner_name": "GitHub Actions 1000074067",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732854",
+      "conclusion": "success",
+      "id": 132718732854,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "python wheel (windows-latest)",
+      "runner_id": 1000074062,
+      "runner_name": "GitHub Actions 1000074062",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732875",
+      "conclusion": "success",
+      "id": 132718732875,
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000074066,
+      "runner_name": "GitHub Actions 1000074066",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732902",
+      "conclusion": "success",
+      "id": 132718732902,
+      "labels": [
+        "macos-latest"
+      ],
+      "name": "cargo test (macos-latest)",
+      "runner_id": 1000074064,
+      "runner_name": "GitHub Actions 1000074064",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Impulcifer-pip313/check-runs/132718732916",
+      "conclusion": "failure",
+      "id": 132718732916,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000074063,
+      "runner_name": "GitHub Actions 1000074063",
+      "status": "completed",
+      "steps": 12
+    }
+  ],
+  "annotations": {
+    "132718732916": [
+      {
+        "annotation_level": "failure",
+        "message": "Process completed with exit code 1."
+      }
+    ]
+  }
+}
