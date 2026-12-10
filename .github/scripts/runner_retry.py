@@ -240,6 +240,12 @@ class GitHub:
         return [a.get("message", "") for a in data]
 
     def superseded(self, run: dict) -> bool:
+        """Whether a newer run of the same workflow has the same branch and event.
+
+        The ``branch`` filter matches the branch name only, so two forks'
+        pull requests from branches of the same name would look alike; the
+        newer run must also come from the same head repository.
+        """
         if run.get("event") not in ("push", "pull_request") or not run.get(
             "head_branch"
         ):
@@ -250,8 +256,11 @@ class GitHub:
         data = self.request(
             "GET", f"actions/workflows/{run['workflow_id']}/runs?{query}"
         )
+        head_repo = (run.get("head_repository") or {}).get("id")
         return any(
-            r["run_number"] > run["run_number"] for r in data.get("workflow_runs", [])
+            r["run_number"] > run["run_number"]
+            and (r.get("head_repository") or {}).get("id") == head_repo
+            for r in data.get("workflow_runs", [])
         )
 
     def pr_open(self, run: dict) -> bool | None:

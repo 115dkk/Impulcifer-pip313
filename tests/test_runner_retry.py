@@ -395,6 +395,23 @@ class ClientTests(unittest.TestCase):
         self.assertIsNone(gh.pr_open(run))
         self.assertEqual(calls, [])
 
+    def test_newer_run_from_the_same_repository_supersedes(self):
+        run, _, _ = load("capacity_single")
+        run = dict(run, head_repository={"id": 1})
+        newer = {"run_number": run["run_number"] + 1, "head_repository": {"id": 1}}
+        gh, calls = self.client([{"workflow_runs": [newer]}])
+        self.assertTrue(gh.superseded(run))
+        self.assertIn("branch=master", calls[0][1])
+        self.assertIn("event=push", calls[0][1])
+
+    def test_newer_run_from_another_fork_does_not_supersede(self):
+        run, _, _ = load("real_failure")
+        run = dict(run, head_repository={"id": 1})
+        other = {"run_number": run["run_number"] + 1, "head_repository": {"id": 2}}
+        older = {"run_number": run["run_number"] - 1, "head_repository": {"id": 1}}
+        gh, _ = self.client([{"workflow_runs": [other, older]}])
+        self.assertFalse(gh.superseded(run))
+
     def test_lost_answer_to_a_re_run_is_not_sent_again(self):
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("timed out", True)
