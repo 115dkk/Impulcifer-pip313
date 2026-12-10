@@ -221,6 +221,7 @@ class FakeGitHub:
         )
         self.reruns.append(attempt)
         self.index += 1
+        return True
 
     def dispatch(self, workflow_file, ref, run_id):
         self.dispatches.append((workflow_file, ref, run_id))
@@ -349,6 +350,65 @@ class FollowTests(unittest.TestCase):
         )
         self.assertEqual(gh.reruns, [])
 
+    def failing_reruns(self, gh, failures):
+        """Make the first ``failures`` re-run requests fail transiently."""
+        real = gh.rerun_failed_jobs
+        left = {"n": failures}
+
+        def rerun(run_id, attempt):
+            if left["n"]:
+                left["n"] -= 1
+                gh.failed_requests = getattr(gh, "failed_requests", 0) + 1
+                raise runner_retry.ApiError("HTTP 502", True)
+            return real(run_id, attempt)
+
+        gh.rerun_failed_jobs = rerun
+
+    def test_failed_request_is_asked_again_after_judging_again(self):
+        gh = FakeGitHub(["capacity_single", "success"])
+        self.failing_reruns(gh, 2)
+        clock = Clock()
+        self.assertEqual(self.follow(gh, clock), 0)
+        self.assertEqual(gh.reruns, [1])
+        self.assertEqual(gh.failed_requests, 2)
+        self.assertEqual(clock.sleeps[:2], [10, 20])
+
+    def test_newer_run_after_a_failed_request_cancels_the_re_run(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+        self.failing_reruns(gh, 1)
+        clock = Clock()
+        original_sleep = clock.sleep
+
+        def sleep(seconds):
+            original_sleep(seconds)
+            if seconds == 10:
+                gh._superseded = True  # a newer push arrived after the failure
+
+        self.assertEqual(
+            runner_retry.follow(gh, 1, "runner-retry.yml", "master", sleep, clock), 0
+        )
+        self.assertEqual(gh.reruns, [])
+
+    def test_gives_up_after_repeated_failed_requests(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+        self.failing_reruns(gh, runner_retry.RERUN_TRIES)
+        with self.assertRaises(runner_retry.ApiError):
+            self.follow(gh, Clock())
+        self.assertEqual(gh.failed_requests, runner_retry.RERUN_TRIES)
+        self.assertEqual(gh.reruns, [])
+
+    def test_refused_request_is_not_asked_again(self):
+        gh = FakeGitHub(["capacity_single"] * 2)
+
+        def refused(run_id, attempt):
+            gh.failed_requests = getattr(gh, "failed_requests", 0) + 1
+            raise runner_retry.ApiError("HTTP 403", False)
+
+        gh.rerun_failed_jobs = refused
+        with self.assertRaises(runner_retry.ApiError):
+            self.follow(gh, Clock())
+        self.assertEqual(gh.failed_requests, 1)
+
     def test_hands_over_before_the_job_time_limit(self):
         gh = FakeGitHub(["capacity_single"] * runner_retry.MAX_ATTEMPT)
         clock = Clock()
@@ -418,26 +478,18 @@ class ClientTests(unittest.TestCase):
         lost = runner_retry.ApiError("timed out", True)
         started = dict(run, run_attempt=13, status="queued")
         gh, calls = self.client([run, lost, started])
-        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertTrue(gh.rerun_failed_jobs(run["id"], 12))
         self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
         self.assertFalse(calls[1][2], "the re-run must not be retried blindly")
 
-    def test_failed_re_run_is_sent_again_while_the_attempt_stands(self):
+    def test_failed_re_run_is_raised_while_the_attempt_stands(self):
+        # The caller judges the run again before asking again.
         run, _, _ = load("capacity_single")
         lost = runner_retry.ApiError("HTTP 502", True)
-        gh, calls = self.client([run, lost, run, run, None])
-        gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET", "POST"])
-
-    def test_no_second_request_when_another_attempt_began_meanwhile(self):
-        # Someone re-ran the run while this one waited after a transient error,
-        # and that attempt failed on its own; it must be judged, not re-run.
-        run, _, _ = load("capacity_single")
-        lost = runner_retry.ApiError("HTTP 502", True)
-        theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
-        gh, calls = self.client([run, lost, run, theirs])
-        gh.rerun_failed_jobs(run["id"], 12)
-        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET", "GET"])
+        gh, calls = self.client([run, lost, run])
+        with self.assertRaises(runner_retry.ApiError):
+            gh.rerun_failed_jobs(run["id"], 12)
+        self.assertEqual([c[0] for c in calls], ["GET", "POST", "GET"])
 
     def test_no_request_when_another_attempt_began_after_the_judgement(self):
         # GitHub re-runs the latest attempt, so a re-run judged on attempt 12
@@ -445,7 +497,7 @@ class ClientTests(unittest.TestCase):
         run, _, _ = load("capacity_single")
         theirs = dict(run, run_attempt=13, status="completed", conclusion="failure")
         gh, calls = self.client([theirs])
-        gh.rerun_failed_jobs(run["id"], 12)
+        self.assertFalse(gh.rerun_failed_jobs(run["id"], 12))
         self.assertEqual([c[0] for c in calls], ["GET"])
 
     def test_refused_re_run_raises(self):

@@ -52,6 +52,8 @@ POLL_SECONDS = 60
 HANDOFF_SECONDS = 320 * 60
 # The longest single wait plus slack for the API calls around it.
 HANDOFF_MARGIN_SECONDS = 35 * 60
+# Failed re-run requests in a row before the follower gives up.
+RERUN_TRIES = 6
 
 
 def wait_minutes(attempt: int) -> int:
@@ -277,36 +279,32 @@ class GitHub:
         pulls = self.request("GET", f"commits/{run['head_sha']}/pulls?per_page=100")
         return any(p.get("state") == "open" for p in pulls or [])
 
-    def rerun_failed_jobs(self, run_id: int, attempt: int) -> None:
-        """Ask for a re-run of attempt ``attempt``'s failed jobs, at most once.
+    def rerun_failed_jobs(self, run_id: int, attempt: int) -> bool:
+        """Ask once for a re-run of attempt ``attempt``'s failed jobs.
 
         GitHub re-runs the failed jobs of the run's latest attempt, whatever
-        attempt was judged, so every request is sent only if the run is still
-        at ``attempt`` and completed right before; otherwise the caller judges
-        whatever attempt is there. When an answer is lost, the run itself tells
-        whether GitHub took the request: a new attempt has started.
+        attempt was judged, so the request is sent only if the run is still at
+        ``attempt`` and completed right before. Returns whether GitHub took the
+        request; False means nothing was sent and the caller judges whatever
+        attempt is there. When an answer is lost, the run itself tells whether
+        GitHub took the request: a new attempt has started. Otherwise the
+        failure is raised, and the caller judges the run again before asking
+        again, because a newer run or a closed pull request may appear
+        meanwhile.
         """
-        delay = 10
-        for tries in range(1, 7):
+        run = self.run(run_id)
+        if int(run["run_attempt"]) != attempt or run.get("status") != "completed":
+            return False
+        try:
+            self.request(
+                "POST", f"actions/runs/{run_id}/rerun-failed-jobs", retry=False
+            )
+            return True
+        except ApiError:
             run = self.run(run_id)
-            if int(run["run_attempt"]) != attempt or run.get("status") != "completed":
-                return
-            try:
-                self.request(
-                    "POST", f"actions/runs/{run_id}/rerun-failed-jobs", retry=False
-                )
-                return
-            except ApiError as err:
-                run = self.run(run_id)
-                if (
-                    int(run["run_attempt"]) > attempt
-                    or run.get("status") != "completed"
-                ):
-                    return
-                if not err.transient or tries == 6:
-                    raise
-            self.sleep(delay)
-            delay = min(delay * 2, 300)
+            if int(run["run_attempt"]) > attempt or run.get("status") != "completed":
+                return True
+            raise
 
     def dispatch(self, workflow_file: str, ref: str, run_id: int) -> None:
         self.request(
@@ -352,6 +350,7 @@ def follow(
         return 0
 
     waited_for = 0  # the attempt whose wait has already passed
+    failures = 0  # failed re-run requests in a row
     while True:
         if clock() - start > HANDOFF_SECONDS:
             return hand_off("this job is near its time limit")
@@ -382,10 +381,24 @@ def follow(
             waited_for = attempt
             continue
         report(decision.describe(run))
-        gh.rerun_failed_jobs(run_id, attempt)
-        report(
-            f"Run {run_id}: asked GitHub to re-run the failed jobs of attempt {attempt}."
-        )
+        try:
+            asked = gh.rerun_failed_jobs(run_id, attempt)
+        except ApiError as err:
+            failures += 1
+            if not err.transient or failures == RERUN_TRIES:
+                raise
+            delay = min(10 * 2 ** (failures - 1), 300)
+            report(
+                f"Run {run_id}: the re-run request failed ({err}); judging the run"
+                f" again in {delay} seconds."
+            )
+            sleep(delay)
+            continue
+        failures = 0
+        if asked:
+            report(
+                f"Run {run_id}: asked GitHub to re-run the failed jobs of attempt {attempt}."
+            )
         sleep(POLL_SECONDS)
 
 
