@@ -57,6 +57,7 @@
 #      TECH_DEBT_AUDIT.md는 감사가 끝날 때마다 master에 커밋되고 다음
 #      감사의 기준 결과가 됩니다. tech-debt-audit는 저장소 루트의 이 파일을
 #      지난 감사로 읽어 TD-NN 번호를 유지하고 그 뒤에 해결된 항목을 적습니다.
+#      improve-codebase-architecture도 1부에서 이 파일을 읽지만 고치지 않습니다.
 #      commit-baseline 잡이 이 키로 SSH push합니다. master의 'Required
 #      checks' 룰셋은 배포 키만 통과시키고 이 커밋에는 자체 검사가 없기
 #      때문입니다. 키는 Claude 세션이 셸을 쓰는 audit 잡에는 주지 않습니다.
@@ -427,9 +428,14 @@ jobs:
           candidate in those exact terms rather than drifting into
           component, service, API, or boundary.
           Identify specific consolidation and deepening opportunities.
+          TECH_DEBT_AUDIT.md in the repository root, when present, is
+          the previous tech debt audit, which the skill may read. Leave
+          it unchanged: it is Part 2's baseline.
           Because this is CI, write the complete architecture analysis to
-          ARCHITECTURE_AUDIT.md in the repository root. Do not leave the
-          detailed report only in a temp file or browser-opened HTML file.
+          ARCHITECTURE_AUDIT.md in the repository root, with every section
+          the skill specifies for its CI report; Part 2 reads it. Do not
+          leave the detailed report only in a temp file or browser-opened
+          HTML file.
           Stop there. The skill's step 3 is a grilling loop that asks the
           user which candidate to pursue, and this session has no user, so
           do not ask and do not let that step's side effects happen: leave
@@ -444,6 +450,8 @@ jobs:
           the skill's baseline. Write the full new TECH_DEBT_AUDIT.md
           over it with severity, effort estimates, and its 'looks bad
           but is fine' section.
+          ARCHITECTURE_AUDIT.md from Part 1 is the architecture review
+          the skill reads.
           " > "$REPORT" 2>&1
           CLAUDE_EXIT=$?
           set -e
