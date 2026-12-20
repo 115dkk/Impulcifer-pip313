@@ -2237,6 +2237,17 @@ def headphone_file_checks(browser):
         assert page.locator("#bf-hp-file-list .hp-file-item").count() == 1 and remove_first.is_disabled()
         request = request_brir(page)
         assert request["headphone_compensation_file"] == "my headphones.wav" and "headphone_files" not in request, request
+        # An empty first row is the folder's headphones.wav once another row names a file.
+        page.locator("#bf-headphone-file").fill("")
+        page.locator("#bf-hp-file-add").click()
+        page.locator("#bf-headphone-file-2").fill("headphones_n.wav")
+        request = request_brir(page)
+        assert request["headphone_files"] == ["headphones.wav", "headphones_n.wav"], request
+        page.locator("#bf-headphone-file-2").fill("headphones.wav")
+        second = page.locator("#bf-hp-file-list .hp-file-item").nth(1)
+        assert second.get_attribute("data-state") == "warn", "the empty first row already stands for headphones.wav"
+        second.locator("[data-hp-remove]").click()
+        assert "headphone_files" not in request_brir(page)
 
         page.locator("#bf-hp-source").select_option("file")
         assert not page.locator("#bf-hp-folder-row").is_visible() and page.locator("#bf-hp-file-block").is_visible()

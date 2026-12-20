@@ -16,10 +16,21 @@ function headphoneFileInput(item) {
   return /** @type {HTMLInputElement} */ (item.querySelector("input"));
 }
 
+/* The paths each row stands for, in row order. An empty first row is the
+   folder's headphones.wav, as its placeholder says, once another row names a
+   file (alone it sends nothing and the service picks the default itself);
+   other empty rows stand for nothing. */
+/** @returns {string[]} */
+function headphoneRowValues() {
+  const values = headphoneFileItems().map((item) => headphoneFileInput(item).value.trim());
+  if (!values[0] && values.slice(1).some(Boolean)) values[0] = "headphones.wav";
+  return values;
+}
+
 /* The named paths in row order, empty rows left out. */
 /** @returns {string[]} */
 function headphoneFileValues() {
-  return headphoneFileItems().map((item) => headphoneFileInput(item).value.trim()).filter(Boolean);
+  return headphoneRowValues().filter(Boolean);
 }
 
 /* The request's headphone recording keys while the folder source is chosen. */
@@ -64,6 +75,7 @@ function renderHeadphoneFiles() {
   /** @type {Map<string, number>} */
   const seen = new Map();
   let blocked = false;
+  const values = headphoneRowValues();
   items.forEach((item, index) => {
     const input = headphoneFileInput(item);
     input.setAttribute("aria-label", fmt(t("aria_headphone_file_n"), { n: String(index + 1) }));
@@ -71,7 +83,7 @@ function renderHeadphoneFiles() {
     remove.disabled = items.length === 1;
     remove.setAttribute("aria-label", t("aria_headphone_file_remove"));
     const note = /** @type {HTMLElement} */ (item.querySelector("[data-hp-msg]"));
-    const value = input.value.trim();
+    const value = values[index];
     const key = value ? headphonePathKey(value) : "";
     const first = key ? seen.get(key) : undefined;
     const mismatch = value ? headphoneSweepMismatches.get(headphoneFileName(value)) : undefined;
