@@ -1709,6 +1709,33 @@ input[type="range"]:focus-visible::-moz-range-thumb {
 .low-end-mark.ok { color: var(--ok); }
 .low-end-body { margin: 0 0 10px; line-height: 1.55; }
 .align-table td.low-end-over { color: var(--warn); font-weight: 700; }
+/* Issue #339: the headphone recordings list. Each row is the path, its browse
+   button and a remove button; a note under a row names a duplicate (warn) or
+   a sweep that does not fit (err), with the field border in the same colour. */
+#bf-hp-folder-row { align-items: start; }
+/* The label sits on the first path, not in the middle of the list. */
+#bf-hp-folder-row > label { padding-top: 9px; }
+.hp-files { display: grid; gap: 8px; min-width: 0; grid-column: 2 / -1; }
+.hp-file-list { display: grid; gap: 8px; }
+.hp-file-item { display: grid; gap: 4px; }
+.hp-file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.hp-file-remove {
+  display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 1px solid var(--field-border); border-radius: 4px; background: transparent; color: var(--fg-1); cursor: pointer;
+}
+.hp-file-remove:hover:not(:disabled) { background: var(--bg-4); }
+.hp-file-remove:disabled { color: var(--fg-3); opacity: 0.45; cursor: not-allowed; }
+.hp-file-item[data-state="warn"] input { border-color: var(--warn); }
+.hp-file-item[data-state="error"] input { border-color: var(--err); }
+.hp-file-item[data-state="warn"] .hp-file-msg { color: var(--warn); }
+.hp-file-item[data-state="error"] .hp-file-msg { color: var(--err); }
+.hp-file-add { justify-self: start; }
+.hp-files-average { color: var(--fg-0); }
+.hp-files-average::before { content: "\2713  "; color: var(--ok); }
+.hp-average-report + .align-report, .hp-average-report + .low-end-report { margin-top: 14px; }
+.hp-average-files { margin: 0 0 10px; padding: 10px 12px 10px 32px; border-radius: 6px; background: var(--bg-0); color: var(--fg-1); font-size: 13px; display: grid; gap: 4px; }
+.align-table caption { caption-side: top; text-align: left; font-size: 13px; color: var(--fg-2); padding-bottom: 6px; }
+.align-table td.hp-spread-wide { color: var(--warn); font-weight: 700; }
 .align-table-wrap { overflow-x: auto; }
 .align-table {
   width: 100%;

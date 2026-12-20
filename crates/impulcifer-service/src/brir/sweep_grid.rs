@@ -467,26 +467,43 @@ pub(crate) fn test_signal_mismatches(
 /// file fits the recordings a job on `dir` would read. `headphone_file` is the
 /// headphone compensation request of that job (empty for the folder's own
 /// headphones.wav), or None when the job reads no headphone recording.
+/// A non-empty `headphone_files` list replaces single-file discovery.
 /// A file that is not a readable WAV gets no verdict: the job explains it.
 pub fn test_signal_check(
     dir: &Path,
     test_signal: &Path,
     speakers: bool,
     headphone_file: Option<&str>,
+    headphone_files: Option<&[String]>,
 ) -> Result<Value, BrirError> {
     let Some((fs, frames)) = wav_length(test_signal) else {
         return Ok(json!({"readable":false,"mismatches":[]}));
     };
     let config = impulcifer_types::config::ProcessingConfig {
         headphone_compensation_file: headphone_file.filter(|s| !s.is_empty()).map(str::to_owned),
+        headphone_files: headphone_files.unwrap_or_default().to_vec(),
         ..Default::default()
     };
     let dir = discover(dir, &config)?;
-    let mismatches: Vec<_> =
-        test_signal_mismatches(&dir, speakers, headphone_file.is_some(), fs, frames)
-            .into_iter()
-            .map(|m| json!({"file":m.file,"duration_seconds":(m.seconds * 100.0).round() / 100.0}))
-            .collect();
+    let mut mismatches =
+        test_signal_mismatches(&dir, speakers, headphone_file.is_some(), fs, frames);
+    for file in &config.headphone_files {
+        let path = dir.dir.join(file);
+        if let Some(samples) = mismatched_sweep(&path, 2, fs, frames) {
+            mismatches.push(SweepMismatch {
+                file: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                seconds: samples / f64::from(fs),
+            });
+        }
+    }
+    let mismatches: Vec<_> = mismatches
+        .into_iter()
+        .map(|m| json!({"file":m.file,"duration_seconds":(m.seconds * 100.0).round() / 100.0}))
+        .collect();
     Ok(json!({
         "readable":true,
         "fs":fs,

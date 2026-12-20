@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CliType {
     Str,
+    AppendPath,
     Int,
     Float,
     FlagTrue,
@@ -69,6 +70,7 @@ pub fn command() -> Command {
             arg = arg.short(short);
         }
         arg = match option.kind {
+            CliType::AppendPath => arg.action(ArgAction::Append).value_name("PATH"),
             CliType::FlagTrue => arg.action(ArgAction::SetTrue),
             CliType::FlagFalse => arg.action(ArgAction::SetFalse),
             _ => arg.action(ArgAction::Set).allow_negative_numbers(true),
@@ -93,7 +95,9 @@ pub fn usage() -> String {
         });
         if !matches!(option.kind, CliType::FlagTrue | CliType::FlagFalse) {
             text.push(' ');
-            if option.choices.is_empty() {
+            if option.kind == CliType::AppendPath {
+                text.push_str("PATH");
+            } else if option.choices.is_empty() {
                 text.push_str(&option.dest.to_ascii_uppercase());
             } else {
                 text.push('{');
@@ -185,6 +189,15 @@ pub static EXTENSION_OPTIONS: &[CliOption] = &[
         dest: "brir_recording_sweep",
         help: "WAV of the logarithmic sweep played in --brir_recording_file; when omitted, the job's test signal and folder-recording method are used.",
         kind: CliType::Str,
+        choices: &[],
+        default: CliDefault::Suppressed,
+    },
+    CliOption {
+        flag: "--headphone_files",
+        short: None,
+        dest: "headphone_files",
+        help: "Headphone recording to average into the headphone compensation. Repeat for each file; with two or more files the compensation uses their average. Paths are relative to dir_path or absolute.",
+        kind: CliType::AppendPath,
         choices: &[],
         default: CliDefault::Suppressed,
     },

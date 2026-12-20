@@ -136,7 +136,7 @@ native.run(
 | 파일 | 설명 |
 | --- | --- |
 | `FL,FR.wav`, `FC.wav`, `SL,SR.wav` 등 | 스피커 측정 파일입니다. 파일 이름의 스피커 이름을 보고 채널을 판단합니다. `FC,X.wav`의 `X`는 건너뛸 sweep 자리입니다(센터 스피커를 스테레오 분절 sweep으로 녹음했을 때 나머지 한쪽). 원본 Impulcifer와 같은 규칙입니다. 3.x는 FL·FR·FC·BL·BR·SL·SR·WL·WR·TFL·TFR·TSL·TSR·TBL·TBR에 몰입형 포맷용 코드 25개(높이층 `HFL`·`HFC`·`HBL`, 천정 `TC`, 바닥 `DFL`·`DFC`, Atmos의 `SL1`·`SL2`·`BL1`·`BL2` 등)를 더해 모두 40개를 읽습니다. 코드는 위치를 가리키며 포맷 라벨과 다를 수 있습니다(22.2의 FL은 왼쪽 60°라서 `WL`입니다). 전체 표는 [채널 순서 문서](docs/brir-channel-order.md#3x-몰입형-포맷)에 있습니다. |
-| `headphones.wav` | 기본 헤드폰 보정 측정 파일입니다. `--headphone_compensation_file`로 다른 파일을 지정할 수 있고, REW·Dirac Live 측정 파일로 대신할 수도 있습니다. |
+| `headphones.wav` | 기본 헤드폰 보정 측정 파일입니다. `--headphone_compensation_file`로 다른 파일을 지정할 수 있고, REW·Dirac Live 측정 파일로 대신할 수도 있습니다. 다시 녹음한 `headphones_n.wav` 등을 함께 고르면 그 평균으로 보정합니다(`--headphone_files`). |
 | `room-target.csv` | 룸 보정 목표 응답입니다. 없으면 평탄한 목표를 씁니다. |
 | `room-mic-calibration.csv` 또는 `room-mic-calibration.txt` | 룸 측정 마이크 보정 파일입니다. 없으면 마이크 보정을 건너뜁니다. |
 | REW `.mdat` 또는 Dirac Live `.liveproject` | 폴더의 스피커 측정 파일, `headphones.wav`, `room-*.wav`를 대신할 수 있는 측정입니다. 폴더 밖에 있어도 됩니다. 아래 [REW와 Dirac Live 측정 파일](#rew와-dirac-live-측정-파일)을 참고하세요. |
@@ -251,6 +251,7 @@ Dirac Live나 REW가 스피커마다 sweep을 내는 동안 귓속 마이크를 
 | `--headphone_measurement_file PATH` | 없음 | `headphones.wav` 대신 쓸 REW 측정 파일이나 Dirac Live 프로젝트입니다. |
 | `--headphone_measurement_map MAP` | `auto` | 왼쪽 귀에서 잰 왼쪽 이어컵과 오른쪽 귀에서 잰 오른쪽 이어컵의 측정입니다(`left=1,right=2`). 비우거나 `auto`면 이름에서 정합니다. |
 | `--headphone_compensation_file PATH` | `dir_path/headphones.wav` | 헤드폰 보정 측정 WAV입니다. 폴더를 주면 흔히 쓰는 파일 이름을 찾아봅니다. 테스트 신호와 다른 sweep으로 녹음한 파일이면 작업이 테스트 신호가 헤드폰 녹음과 맞지 않는다는 오류로 멈춥니다. |
+| `--headphone_files PATH` | 없음 | 헤드폰 보정에 평균해 쓸 헤드폰 녹음입니다. 파일마다 한 번씩 쓰고, 두 개 이상이면 녹음마다 왼쪽 귀 100 Hz–10 kHz를 0 dB로 맞춘 뒤 크기를 파워로 평균합니다. 경로는 `dir_path` 기준이거나 절대 경로입니다. 파일이 하나면 `--headphone_compensation_file`과 같습니다. `--headphone_compensation_file`, `--headphone_measurement_file`과 함께 쓸 수 없습니다. |
 | `--fs HZ` | 측정 신호의 샘플레이트 | 출력 샘플레이트입니다. 지정하면 결과를 그 샘플레이트로 맞춥니다. |
 
 `--test_signal`에는 다음 약칭을 쓸 수 있습니다.

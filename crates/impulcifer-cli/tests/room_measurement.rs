@@ -78,3 +78,32 @@ fn cli_recording_file_options_parse() {
     assert!(defaults.brir_recording_speakers.is_none());
     assert!(defaults.brir_recording_sweep.is_none());
 }
+
+#[test]
+fn cli_headphone_files_append_in_order() {
+    let mut args = [
+        "impulcifer",
+        "--dir_path=data/demo",
+        "--headphone_files",
+        "take 2.wav",
+        "--headphone_files=take,1.wav",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let Parsed::Kwargs(kwargs) = parse(&args).unwrap() else {
+        panic!("expected config")
+    };
+    assert_eq!(
+        kwargs["headphone_files"],
+        serde_json::json!(["take 2.wav", "take,1.wav"])
+    );
+    let config = ProcessingConfig::from_kwargs(&kwargs).unwrap();
+    assert_eq!(config.headphone_files, ["take 2.wav", "take,1.wav"]);
+    assert!(
+        ProcessingConfig::oracle_defaults()
+            .headphone_files
+            .is_empty()
+    );
+    args.push("--headphone_compensation_file=other.wav".into());
+    assert!(parse(&args).is_err());
+}

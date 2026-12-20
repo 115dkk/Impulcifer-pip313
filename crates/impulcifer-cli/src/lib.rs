@@ -69,6 +69,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed, CliError> {
                 None
             }
             CliType::FlagTrue | CliType::FlagFalse => Some(json!(matches.get_flag(option.dest))),
+            CliType::AppendPath => matches
+                .get_many::<String>(option.dest)
+                .map(|paths| json!(paths.collect::<Vec<_>>())),
             _ => match matches.get_one::<String>(option.dest) {
                 Some(raw) => {
                     if !option.choices.is_empty() && !option.choices.contains(&raw.as_str()) {
@@ -182,7 +185,10 @@ pub fn parse(argv: &[String]) -> Result<Parsed, CliError> {
     }
     let extensions = kwargs
         .iter()
-        .filter(|(k, _)| impulcifer_types::config::EXTENSION_FIELD_NAMES.contains(&k.as_str()))
+        .filter(|(k, _)| {
+            impulcifer_types::config::EXTENSION_FIELD_NAMES.contains(&k.as_str())
+                || *k == "headphone_compensation_file"
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     ProcessingConfig::from_kwargs(&extensions)

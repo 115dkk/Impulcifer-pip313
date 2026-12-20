@@ -636,10 +636,22 @@
                       <option value="file" data-i18n="option_room_measurements_file">A REW or Dirac Live file</option>
                     </select>
                   </div>
-                  <div class="field-row" id="bf-hp-folder-row">
-                    <label for="bf-headphone-file" data-i18n="label_headphone_file">Headphone File:</label>
-                    <input id="bf-headphone-file" class="mono" spellcheck="false" placeholder="headphones.wav">
-                    <button class="btn-link" data-browse="wav" data-target="bf-headphone-file" data-i18n="button_browse">Browse</button>
+                  <div class="field-row top" id="bf-hp-folder-row">
+                    <label for="bf-headphone-file" data-i18n="label_headphone_files">Headphone recordings:</label>
+                    <div class="hp-files">
+                      <div class="hp-file-list" id="bf-hp-file-list">
+                        <div class="hp-file-item">
+                          <div class="hp-file-row">
+                            <input id="bf-headphone-file" class="mono" spellcheck="false" placeholder="headphones.wav">
+                            <button class="btn-link" data-browse="wav" data-target="bf-headphone-file" data-i18n="button_browse">Browse</button>
+                            <button type="button" class="hp-file-remove" data-hp-remove data-i18n-label="aria_headphone_file_remove" aria-label="Remove this file" disabled><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button>
+                          </div>
+                          <p class="hint hp-file-msg" data-hp-msg hidden></p>
+                        </div>
+                      </div>
+                      <button type="button" class="btn-link hp-file-add" id="bf-hp-file-add" data-i18n="button_headphone_file_add">+ Add file</button>
+                      <p class="hint" id="bf-hp-files-status" data-i18n="hint_headphone_files">Leave it empty to use headphones.wav in the recording folder. Choose re-recorded files such as headphones_n.wav as well and the correction uses their average, so dips that change with every wearing get less correction.</p>
+                    </div>
                   </div>
                   <div class="room-file" id="bf-hp-file-block" hidden>
                     <div class="field-row">
@@ -1140,6 +1152,26 @@
             </div>
             <div class="card-body">
               <ol class="steps" id="brir-steps" hidden></ol>
+              <section class="align-report hp-average-report" id="brir-hp-average" hidden aria-labelledby="brir-hp-average-title">
+                <div class="align-head">
+                  <h4 class="align-title" id="brir-hp-average-title"></h4>
+                </div>
+                <ol class="hp-average-files mono" id="brir-hp-average-files"></ol>
+                <div class="align-table-wrap">
+                  <table class="align-table">
+                    <caption data-i18n="caption_headphone_spread">How much each band varies between wearings (largest minus smallest between recordings, dB)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" data-i18n="th_headphone_band">Band</th>
+                        <th scope="col" class="num" data-i18n="eq_slot_left">Left ear</th>
+                        <th scope="col" class="num" data-i18n="eq_slot_right">Right ear</th>
+                      </tr>
+                    </thead>
+                    <tbody id="brir-hp-average-rows"></tbody>
+                  </table>
+                </div>
+                <p class="hint" id="brir-hp-average-note" data-i18n="hint_headphone_spread">Bands of 6 dB or more change a lot with every wearing. More recordings make the average steadier.</p>
+              </section>
               <section class="align-report low-end-report" id="brir-low-end" hidden aria-labelledby="brir-low-end-title">
                 <div class="align-head">
                   <h4 class="align-title" id="brir-low-end-title"></h4>
@@ -1480,6 +1512,7 @@
     <script src="room.js"></script>
     <script src="advanced.js"></script>
     <script src="eq.js"></script>
+    <script src="hpfiles.js"></script>
     <script src="mfile.js"></script>
     <script src="settings.js"></script>
     <script src="app.js"></script>

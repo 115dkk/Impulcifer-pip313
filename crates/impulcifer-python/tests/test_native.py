@@ -121,7 +121,9 @@ def test_progress_and_log_callbacks_receive_cli_keys(package, demo):
         ids.append(threading.get_ident())
 
     result = package.impulcifer_native.run(config(package, demo), progress=on_progress, log=logs.append)
-    assert set(result) == {"output_path", "alignment", "low_end"}
+    assert set(result) == {"output_path", "alignment", "low_end", "headphones"}
+    # ADR 0023: no headphone recordings were averaged, so the report is null.
+    assert result["headphones"] is None
     # ADR 0022: the head crop's low-end check rides every BRIR result; the demo stays under 0.5 dB.
     low_end = result["low_end"]
     assert low_end["mode"] == "warn" and low_end["exceeded"] is False

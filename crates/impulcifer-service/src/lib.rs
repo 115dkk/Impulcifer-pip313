@@ -476,7 +476,7 @@ impl ImpulciferService {
                             ctx,
                             &data,
                         )?;
-                        Ok(json!({"output_path":run.output_path,"alignment":run.alignment,"low_end":run.low_end}))
+                        Ok(json!({"output_path":run.output_path,"alignment":run.alignment,"low_end":run.low_end,"headphones":run.headphones}))
                     })
                     .map_err(|code| {
                         ipc::error(
@@ -573,6 +573,7 @@ impl ImpulciferService {
                             std::path::Path::new(&check.test_signal),
                             check.speakers,
                             check.headphone_file.as_deref(),
+                            check.headphone_files.as_deref(),
                         )
                         .map_err(|e| e.envelope())?;
                     }
@@ -829,7 +830,7 @@ fn os_platform_name() -> &'static str {
     }
 }
 
-/// The second `detect_sweep` argument: `{test_signal, speakers?, headphone_file?}`.
+/// The second `detect_sweep` argument: `{test_signal, speakers?, headphone_file?, headphone_files?}`.
 struct TestSignalCheck {
     test_signal: String,
     /// Whether the job reads the folder's speaker recordings (not when the
@@ -838,6 +839,7 @@ struct TestSignalCheck {
     /// The headphone compensation request, empty for the folder's own
     /// recording; None when the job reads no headphone recording.
     headphone_file: Option<String>,
+    headphone_files: Option<Vec<String>>,
 }
 fn test_signal_check_request(value: &Value) -> Result<Option<TestSignalCheck>, Value> {
     let fields = match value {
@@ -862,6 +864,13 @@ fn test_signal_check_request(value: &Value) -> Result<Option<TestSignalCheck>, V
         test_signal,
         speakers,
         headphone_file: text("headphone_file")?,
+        headphone_files: match fields.get("headphone_files") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value(value.clone())
+                    .map_err(|_| args::invalid("headphone_files must be an array of strings."))?,
+            ),
+        },
     }))
 }
 

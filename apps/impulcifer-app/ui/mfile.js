@@ -715,9 +715,8 @@ function addMeasurementFileArgs(args) {
     if (recordingSweepFileOn()) args.brir_recording_sweep = val("bf-brir-recording-sweep");
   }
   if (isOpen("dis-headphone")) {
-    const headphoneFile = val("bf-headphone-file");
     if (mfileMode("headphones")) addMfileArgs(args, "headphones");
-    else if (headphoneFile) args.headphone_compensation_file = headphoneFile;
+    else addHeadphoneFileArgs(args);
   }
 }
 

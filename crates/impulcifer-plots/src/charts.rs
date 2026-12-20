@@ -345,6 +345,18 @@ pub fn plot_headphones(
     gain_left_db: f64,
     gain_right_db: f64,
 ) -> Result<(), PlotError> {
+    plot_headphones_with_recordings(path, left, right, gain_left_db, gain_right_db, &[])
+}
+
+/// Each pair contains the raw left and right dB values on the average's grid.
+pub fn plot_headphones_with_recordings(
+    path: &Path,
+    left: &FrCurve,
+    right: &FrCurve,
+    gain_left_db: f64,
+    gain_right_db: f64,
+    recordings: &[(&[f64], &[f64])],
+) -> Result<(), PlotError> {
     let measured_range = headphones_limits(left, right)?;
     validate_curve(left)?;
     validate_curve(right)?;
@@ -357,7 +369,14 @@ pub fn plot_headphones(
     if !gain_left_db.is_finite() || !gain_right_db.is_finite() {
         return Err(PlotError::Invalid("finite headphone gains required".into()));
     }
-    let mut lines = curve_lines(left, LEFT, "Left ear", Dash::Solid);
+    let mut lines = Vec::new();
+    for &(l, r) in recordings {
+        lines.push(raw(&left.frequency, l, LEFT));
+        let mut right_line = raw(&right.frequency, r, RIGHT);
+        right_line.dash = Dash::Short;
+        lines.push(right_line);
+    }
+    lines.extend(curve_lines(left, LEFT, "Left ear", Dash::Solid));
     lines.extend(curve_lines(right, RIGHT, "Right ear", Dash::Short));
     lines.push(line(
         &left.frequency,

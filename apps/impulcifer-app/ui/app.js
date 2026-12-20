@@ -44,6 +44,7 @@ const FEATURES = [
   { name: "room", root: "dis-room", wire: wireRoom, render: renderRoom, addArgs: addRoomAndVbassArgs, boot: bootRoom },
   { name: "measurement files", root: "bf-brir-source", wire: wireMfile, render: renderMfiles,
     addArgs: addMeasurementFileArgs },
+  { name: "headphone files", root: "bf-hp-file-list", wire: wireHeadphoneFiles, render: renderHeadphoneFiles },
   { name: "eq", root: "dis-eq", wire: wireEq, render: renderEq, addArgs: addEqArgs, ready: () => scheduleEqInspection(0) },
   { name: "jobs", root: "btn-generate-brir", wire: wireJobs, render: renderJobs },
   { name: "job dialog", root: "job-modal", wire: wireJobModal, job: updateJobModal },

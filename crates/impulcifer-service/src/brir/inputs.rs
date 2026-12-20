@@ -7,7 +7,10 @@ use impulcifer_dsp::{
     stages::{
         eq_files::{finalize_eq, looks_like_eqapo_config, read_eq_settings, select_eq_pair},
         eqapo::EqApoLoader,
-        headphone::headphone_compensation,
+        headphone::{
+            HeadphoneCompensation, HeadphoneSpreadBand, headphone_compensation,
+            headphone_compensation_average,
+        },
         lfe,
         low_end::{self, HeadMode},
         room::{self, FrCombination, RoomCorrectionOptions, RoomFrs, RoomTerm},
@@ -20,7 +23,7 @@ use impulcifer_types::{
     constants::{HEXADECAGONAL_TRACK_ORDER, Side},
 };
 use rayon::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 
 fn empty(fs: u32) -> Hrir {
@@ -308,6 +311,15 @@ pub fn load_inputs(
     config: &ProcessingConfig,
     events: &mut dyn BrirEvents,
 ) -> Result<PipelineInputs, BrirError> {
+    load_inputs_with_report(dir, estimator, config, events).map(|(inputs, _)| inputs)
+}
+
+pub(crate) fn load_inputs_with_report(
+    dir: &MeasurementDir,
+    estimator: &SweepEstimator,
+    config: &ProcessingConfig,
+    events: &mut dyn BrirEvents,
+) -> Result<(PipelineInputs, Option<HeadphoneReport>), BrirError> {
     let fs = estimator.fs;
     let mode = VirtualBassMode::parse(&config.vbass_mode)
         .ok_or_else(|| impulcifer_dsp::DspError::InvalidArgument("invalid vbass_mode".into()))?;
@@ -683,94 +695,103 @@ pub fn load_inputs(
         events.check_cancelled()?;
     }
     let mut headphone = None;
+    let mut report = None;
     if config.do_headphone_compensation {
         events.step("cli_running_headphone_compensation", json!({}))?;
-        if config.headphone_measurement_file.is_none()
-            && let Some(request) = &config.headphone_compensation_file
-        {
-            events.log(
-                "info",
-                "cli_info_hp_param_provided",
-                json!({"file":request}),
-            );
-            if Path::new(request).is_dir() {
-                events.log("info", "cli_info_hp_searching_dir", json!({}));
-                if let Some(path) = &dir.headphones {
-                    events.log("info", "cli_info_hp_found", json!({"file":path}));
-                }
-            }
-            if !Path::new(request).is_dir() && !dir.dir.join(request).is_file() {
-                events.log(
-                    "warning",
-                    "cli_warning_hp_file_not_found",
-                    json!({"file":dir.dir.join(request)}),
-                );
-            }
-        } else if config.headphone_measurement_file.is_none() {
-            events.log(
-                "info",
-                "cli_info_hp_default",
-                json!({"file":dir.dir.join("headphones.wav")}),
-            );
-        }
-        let imported_hp = if let Some(file) = &config.headphone_measurement_file {
-            let path = std::path::PathBuf::from(file);
-            if let Some(folder) = &dir.headphones {
+        if !config.headphone_files.is_empty() {
+            let (compensation, averaging) =
+                selected_headphones(dir, estimator, &config.headphone_files, events)?;
+            headphone = Some(compensation);
+            report = averaging;
+        } else {
+            if config.headphone_measurement_file.is_none()
+                && let Some(request) = &config.headphone_compensation_file
+            {
                 events.log(
                     "info",
-                    "cli_headphone_measurement_file_replaces_folder",
-                    json!({"file":folder.file_name().unwrap_or_default().to_string_lossy()}),
+                    "cli_info_hp_param_provided",
+                    json!({"file":request}),
+                );
+                if Path::new(request).is_dir() {
+                    events.log("info", "cli_info_hp_searching_dir", json!({}));
+                    if let Some(path) = &dir.headphones {
+                        events.log("info", "cli_info_hp_found", json!({"file":path}));
+                    }
+                }
+                if !Path::new(request).is_dir() && !dir.dir.join(request).is_file() {
+                    events.log(
+                        "warning",
+                        "cli_warning_hp_file_not_found",
+                        json!({"file":dir.dir.join(request)}),
+                    );
+                }
+            } else if config.headphone_measurement_file.is_none() {
+                events.log(
+                    "info",
+                    "cli_info_hp_default",
+                    json!({"file":dir.dir.join("headphones.wav")}),
                 );
             }
-            let (hp, format, left, right) = super::measurement_file::load_headphones(
-                &path,
-                config.headphone_measurement_map.as_deref().unwrap_or(""),
-                fs,
-            )?;
-            events.log(
+            let imported_hp = if let Some(file) = &config.headphone_measurement_file {
+                let path = std::path::PathBuf::from(file);
+                if let Some(folder) = &dir.headphones {
+                    events.log(
+                        "info",
+                        "cli_headphone_measurement_file_replaces_folder",
+                        json!({"file":folder.file_name().unwrap_or_default().to_string_lossy()}),
+                    );
+                }
+                let (hp, format, left, right) = super::measurement_file::load_headphones(
+                    &path,
+                    config.headphone_measurement_map.as_deref().unwrap_or(""),
+                    fs,
+                )?;
+                events.log(
                 "info",
                 "cli_headphone_measurement_file_loaded",
                 json!({"file":path.file_name().unwrap_or_default().to_string_lossy(),"format":external_format(format),"left":left,"right":right}),
             );
-            Some(hp)
-        } else {
-            None
-        };
-        if imported_hp.is_some() || dir.headphones.is_some() {
-            let hp = if let Some(hp) = imported_hp {
-                hp
+                Some(hp)
             } else {
-                let path = dir.headphones.as_ref().expect("checked");
-                events.log("info", "cli_info_using_hp_file", json!({"file":path}));
-                open_headphones(path, estimator)?
+                None
             };
-            // Python writes before computing headphone compensation curves.
-            write_wav(
-                &dir.dir.join("headphone-responses.wav"),
-                fs,
-                &hp.stack_tracks(&HEXADECAGONAL_TRACK_ORDER, false)?,
-                32,
-            )?;
-            headphone = Some(headphone_compensation(&hp)?);
-            if let Some(hp) = &headphone {
-                super::plots::headphones(
-                    &dir.dir.join("plots/headphones.png"),
-                    &hp.left,
-                    &hp.right,
-                    None,
+            if imported_hp.is_some() || dir.headphones.is_some() {
+                let hp = if let Some(hp) = imported_hp {
+                    hp
+                } else {
+                    let path = dir.headphones.as_ref().expect("checked");
+                    events.log("info", "cli_info_using_hp_file", json!({"file":path}));
+                    open_headphones(path, estimator)?
+                };
+                // Python writes before computing headphone compensation curves.
+                write_wav(
+                    &dir.dir.join("headphone-responses.wav"),
+                    fs,
+                    &hp.stack_tracks(&HEXADECAGONAL_TRACK_ORDER, false)?,
+                    32,
                 )?;
+                headphone = Some(headphone_compensation(&hp)?);
+            } else {
+                events.log(
+                    "error",
+                    "cli_error_hp_file_missing",
+                    json!({"file":dir.dir.join("headphones.wav")}),
+                );
+                events.log(
+                    "error",
+                    "cli_error_hp_ensure_exists",
+                    json!({"dir":dir.dir}),
+                );
             }
-        } else {
-            events.log(
-                "error",
-                "cli_error_hp_file_missing",
-                json!({"file":dir.dir.join("headphones.wav")}),
-            );
-            events.log(
-                "error",
-                "cli_error_hp_ensure_exists",
-                json!({"dir":dir.dir}),
-            );
+        }
+        if let Some(hp) = &headphone {
+            super::plots::headphones(
+                &dir.dir.join("plots/headphones.png"),
+                &hp.left,
+                &hp.right,
+                None,
+                report.as_ref().map(|r| r.recordings.as_slice()),
+            )?;
         }
         events.check_cancelled()?;
     }
@@ -929,14 +950,133 @@ pub fn load_inputs(
     }
 
     events.check_cancelled()?;
-    Ok(PipelineInputs {
-        estimator: estimator.clone(),
-        hrir,
-        lfe: lfe_inputs,
-        vbass: vbass_plan,
-        room: room_result,
-        headphone,
-        eq_left,
-        eq_right,
+    Ok((
+        PipelineInputs {
+            estimator: estimator.clone(),
+            hrir,
+            lfe: lfe_inputs,
+            vbass: vbass_plan,
+            room: room_result,
+            headphone,
+            eq_left,
+            eq_right,
+        },
+        report,
+    ))
+}
+
+pub(crate) struct HeadphoneReport {
+    pub files: Vec<String>,
+    pub recordings: Vec<(FrequencyResponse, FrequencyResponse)>,
+    pub spread: Vec<HeadphoneSpreadBand>,
+}
+
+pub(crate) fn spread_args(band: &HeadphoneSpreadBand) -> Value {
+    json!({
+        "lo":band.lo_hz.round() as u32, "hi":band.hi_hz.round() as u32,
+        "left_db":format!("{:.1}", band.left_db), "right_db":format!("{:.1}", band.right_db),
     })
+}
+
+fn selected_headphones(
+    dir: &MeasurementDir,
+    estimator: &SweepEstimator,
+    requests: &[String],
+    events: &mut dyn BrirEvents,
+) -> Result<(HeadphoneCompensation, Option<HeadphoneReport>), BrirError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut canonical = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    let mut paths = Vec::new();
+    for file in requests {
+        let path = dir.dir.join(file);
+        let absolute = std::path::absolute(&path).map_err(|e| BrirError::HeadphoneFile {
+            path: path.clone(),
+            reason: e.to_string(),
+        })?;
+        if !seen.insert(absolute)
+            || std::fs::canonicalize(&path).is_ok_and(|p| !canonical.insert(p))
+        {
+            events.log("warning", "cli_headphone_duplicate", json!({"file":file}));
+            continue;
+        }
+        files.push(file.clone());
+        paths.push(path);
+    }
+    if paths.len() == 1 {
+        events.log(
+            "info",
+            "cli_info_hp_param_provided",
+            json!({"file":files[0]}),
+        );
+        events.log("info", "cli_info_using_hp_file", json!({"file":paths[0]}));
+    } else {
+        events.log(
+            "info",
+            "cli_headphone_average",
+            json!({"count":files.len()}),
+        );
+        for (i, file) in files.iter().enumerate() {
+            events.log(
+                "info",
+                "cli_headphone_average_file",
+                json!({"index":i+1,"file":file}),
+            );
+        }
+    }
+    let mut hps = Vec::with_capacity(paths.len());
+    for path in paths {
+        events.check_cancelled()?;
+        if !path.is_file() {
+            return Err(BrirError::Missing(format!(
+                "Headphone recording not found: {}",
+                path.display()
+            )));
+        }
+        // A shorter test signal can still cut two columns. Explicit selections
+        // must fail even in that case, not just warn as legacy discovery does.
+        if super::sweep_grid::mismatched_sweep(&path, 2, estimator.fs, estimator.test_signal.len())
+            .is_some()
+            && let Some((fs, frames)) = super::sweep_grid::wav_length(&path)
+        {
+            let sweep_seconds = estimator.test_signal.len() as f64 / f64::from(estimator.fs);
+            return Err(BrirError::HeadphoneTestSignal {
+                path,
+                recording_seconds: frames as f64 / f64::from(fs),
+                sweep_seconds,
+                needed_seconds: 2.0 * (SILENCE + sweep_seconds),
+            });
+        }
+        let hp = open_headphones(&path, estimator).map_err(|e| match e {
+            BrirError::HeadphoneTestSignal { .. } => e,
+            _ => BrirError::HeadphoneFile {
+                path,
+                reason: e.to_string(),
+            },
+        })?;
+        hps.push(hp);
+    }
+    let (compensation, report) = if hps.len() == 1 {
+        (headphone_compensation(&hps[0])?, None)
+    } else {
+        let average = headphone_compensation_average(&hps)?;
+        for band in &average.spread {
+            events.log("info", "cli_headphone_spread_row", spread_args(band));
+        }
+        (
+            average.compensation,
+            Some(HeadphoneReport {
+                files,
+                recordings: average.recordings,
+                spread: average.spread,
+            }),
+        )
+    };
+    write_wav(
+        &dir.dir.join("headphone-responses.wav"),
+        estimator.fs,
+        &compensation.responses_tracks,
+        32,
+    )?;
+    Ok((compensation, report))
 }

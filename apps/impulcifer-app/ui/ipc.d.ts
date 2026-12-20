@@ -125,6 +125,8 @@ interface RecordingResult {
 interface ProcessingRequest {
   dir_path?: string | null; test_signal?: string | null; fs?: number | null;
   room_target?: string | null; room_mic_calibration?: string | null; headphone_compensation_file?: string | null;
+  /* Issue #339: two or more headphone recordings averaged into one compensation. */
+  headphone_files?: string[];
   /* 3.x only (ADR 0010). Room measurements from a REW .mdat or Dirac Live .liveproject file instead of the
      folder's room-*.wav files; the map assigns its measurement ids to slots and ear positions
      ("FL.left=1,FL.right=2", "FL=1@1"); null or "auto" assigns them from the names. */
@@ -301,7 +303,7 @@ interface UpdateInfo {
 interface UpdateRequest { download_url: string | null; latest_version: string | null }
 interface UpdateResult { progress: number; status_key: string; status_default: string;
   title_key: string; title_default: string; message_key: string; message_default: string; requires_restart: boolean }
-interface JobResults { recording: RecordingResult; brir: { output_path: string; alignment?: AlignmentReport | null; low_end?: LowEndReport | null }; output_recovery: RecoveryResult; update: UpdateResult }
+interface JobResults { recording: RecordingResult; brir: { output_path: string; alignment?: AlignmentReport | null; low_end?: LowEndReport | null; headphones?: HeadphoneAverageReport | null }; output_recovery: RecoveryResult; update: UpdateResult }
 type JobKind = keyof JobResults;
 type JobStatus = "running" | "cancel_requested" | "succeeded" | "failed" | "cancelled";
 type JobOf<K extends JobKind> = { job_id: string; kind: K; status: JobStatus; cancellable: boolean; result: JobResults[K] | null; error: IpcError | null };
@@ -323,7 +325,10 @@ interface JobPoll { job: Job; events: JobEvent[]; next_seq: number }
    read: the folder's speaker recordings unless `speakers` is false, and the
    headphone recording when `headphone_file` is a string (empty for the folder's
    own headphones.wav). */
-interface TestSignalCheck { test_signal: string; speakers?: boolean; headphone_file?: string | null }
+interface TestSignalCheck { test_signal: string; speakers?: boolean; headphone_file?: string | null; headphone_files?: string[] | null }
+/* Issue #339: the files a BRIR job averaged and how much each band varied between them. */
+interface HeadphoneSpreadBand { lo_hz: number; hi_hz: number; left_db: number; right_db: number }
+interface HeadphoneAverageReport { files: string[]; spread: HeadphoneSpreadBand[] }
 /* `mismatches` lists the recordings that hold sweeps of another length, with
    that length; a test signal that is not a readable WAV gets no verdict. */
 interface TestSignalReport { readable: boolean; fs?: number; duration_seconds?: number;

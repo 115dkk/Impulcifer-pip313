@@ -61,31 +61,13 @@ pub fn discover(dir: &Path, config: &ProcessingConfig) -> Result<MeasurementDir,
         .iter()
         .filter_map(|n| recording_speakers(n).map(|s| (dir.join(n), s)))
         .collect();
-    let mut hp_listing = names.clone();
-    if let Some(request) = config.headphone_compensation_file.as_deref() {
-        let path = Path::new(request);
-        if path.is_dir() {
-            let absolute = std::path::absolute(path)?;
-            hp_listing.push(format!("{}/", absolute.display()));
-            for name in listing(path)? {
-                hp_listing.push(absolute.join(name).to_string_lossy().into_owned());
-            }
-        } else if dir.join(path).is_file() {
-            hp_listing.push(request.into());
-        }
-    }
-    let requested = config.headphone_compensation_file.as_deref().map(|p| {
-        if Path::new(p).is_dir() {
-            std::path::absolute(p)
-                .unwrap_or_else(|_| PathBuf::from(p))
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            p.to_owned()
-        }
-    });
-    let hp_refs: Vec<_> = hp_listing.iter().map(String::as_str).collect();
-    let headphones = resolve_headphone_file(requested.as_deref(), &hp_refs).map(|p| dir.join(p));
+    // An explicit list must never fall back to headphones.wav or scan a directory.
+    // The inputs stage resolves and deduplicates those files in request order.
+    let headphones = if config.headphone_files.is_empty() {
+        discover_headphone_file(&dir, &names, config)?
+    } else {
+        None
+    };
     let eq_file = |base: &str| existing(&dir, &[&format!("{base}.csv"), &format!("{base}.txt")]);
     Ok(MeasurementDir {
         recordings,
@@ -121,6 +103,38 @@ pub fn discover(dir: &Path, config: &ProcessingConfig) -> Result<MeasurementDir,
         test_signal: existing(&dir, &["test.wav"]),
         dir,
     })
+}
+
+fn discover_headphone_file(
+    dir: &Path,
+    names: &[String],
+    config: &ProcessingConfig,
+) -> Result<Option<PathBuf>, BrirError> {
+    let mut hp_listing = names.to_vec();
+    if let Some(request) = config.headphone_compensation_file.as_deref() {
+        let path = Path::new(request);
+        if path.is_dir() {
+            let absolute = std::path::absolute(path)?;
+            hp_listing.push(format!("{}/", absolute.display()));
+            for name in listing(path)? {
+                hp_listing.push(absolute.join(name).to_string_lossy().into_owned());
+            }
+        } else if dir.join(path).is_file() {
+            hp_listing.push(request.into());
+        }
+    }
+    let requested = config.headphone_compensation_file.as_deref().map(|p| {
+        if Path::new(p).is_dir() {
+            std::path::absolute(p)
+                .unwrap_or_else(|_| PathBuf::from(p))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            p.to_owned()
+        }
+    });
+    let hp_refs: Vec<_> = hp_listing.iter().map(String::as_str).collect();
+    Ok(resolve_headphone_file(requested.as_deref(), &hp_refs).map(|p| dir.join(p)))
 }
 
 #[cfg(test)]
