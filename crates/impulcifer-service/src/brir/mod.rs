@@ -32,6 +32,11 @@ pub enum BrirError {
     Unsupported(String),
     #[error("FFmpeg is required for TrueHD/MLP input")]
     FfmpegMissing,
+    #[error("Cannot read headphone recording {path}: {reason}", path = .path.display())]
+    HeadphoneFile {
+        path: std::path::PathBuf,
+        reason: String,
+    },
     /// The headphone recording does not hold two sweeps of the job's test
     /// signal; the lengths, in seconds, go out as the error details.
     #[error("The test signal does not match the headphone recording.")]
@@ -102,6 +107,7 @@ impl BrirError {
                 ErrorCode::FileNotFound
             }
             Self::Unsupported(_)
+            | Self::HeadphoneFile { .. }
             | Self::HeadphoneTestSignal { .. }
             | Self::RecordingSweepCount { .. }
             | Self::RecordingTestSignal { .. }
@@ -111,6 +117,7 @@ impl BrirError {
         };
         let hundredths = |seconds: &f64| (seconds * 100.0).round() / 100.0;
         let details = match self {
+            Self::HeadphoneFile { path, .. } => json!({"path":path}),
             Self::HeadphoneTestSignal {
                 path,
                 recording_seconds,

@@ -23,6 +23,7 @@ pub(crate) fn execute(
 ) -> io::Result<i32> {
     let jobs = JobRegistry::new();
     let directory = PathBuf::from(config.dir_path.as_deref().unwrap_or(""));
+    let explicit_headphones = !config.headphone_files.is_empty();
     let job = match jobs.start(JobKind::Brir, true, move |ctx| {
         let result = run_brir(&config, &catalog, ctx)?;
         Ok(json!({"output_path": result.output_path}))
@@ -68,7 +69,15 @@ pub(crate) fn execute(
                 .as_ref()
                 .and_then(|e| e["message"].as_str())
                 .unwrap_or("BRIR processing cancelled.");
-            writeln!(err, "{message}")?;
+            if explicit_headphones
+                && let Some(error) = &poll.job.error
+                && error["details"]["sweep_seconds"].is_number()
+                && let Some(path) = error["details"]["path"].as_str()
+            {
+                writeln!(err, "{path}: {message}")?;
+            } else {
+                writeln!(err, "{message}")?;
+            }
             return Ok(1);
         }
         std::thread::sleep(Duration::from_millis(100));

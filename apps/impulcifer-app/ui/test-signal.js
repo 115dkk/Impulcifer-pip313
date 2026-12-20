@@ -73,17 +73,19 @@ function scheduleTestSignalCheck(delay = 250) {
   const file = val("bf-test-signal");
   if ((val("bf-test-signal-source") || "auto") !== "file" || !dir || !file || !window.pywebview) {
     note.hidden = true;
+    setHeadphoneSweepMismatches([], 0);
     return;
   }
   state.testSignalTimer = window.setTimeout(async () => {
     const response = await callApi(() => api().detect_sweep(dir, {
       test_signal: file,
       speakers: val("bf-brir-source") === "folder",
-      headphone_file: isOpen("dis-headphone") && !mfileMode("headphones") ? val("bf-headphone-file") : null,
+      ...headphoneCheckArgs(),
     }));
     const report = response.ok ? response.data.test_signal : undefined;
     if (revision !== state.testSignalRevision) return;
     const mismatches = report?.mismatches ?? [];
+    setHeadphoneSweepMismatches(mismatches, report?.duration_seconds ?? 0);
     note.hidden = mismatches.length === 0;
     if (!mismatches.length) return;
     note.textContent = fmt(t("message_test_signal_mismatch"), {
@@ -93,6 +95,15 @@ function scheduleTestSignalCheck(delay = 250) {
         .join(", "),
     });
   }, delay);
+}
+
+/* The headphone recordings the check compares: the named rows (two or more as a
+   list), or the folder's headphones.wav when none is named. */
+/** @returns {{ headphone_file: string | null, headphone_files?: string[] }} */
+function headphoneCheckArgs() {
+  if (!isOpen("dis-headphone") || mfileMode("headphones")) return { headphone_file: null };
+  const files = headphoneFileValues();
+  return files.length > 1 ? { headphone_file: null, headphone_files: files } : { headphone_file: files[0] ?? "" };
 }
 
 /* Which recordings the job reads with the test signal: all of them; only the folder's
@@ -125,7 +136,8 @@ function wireTestSignal() {
     updateTestSignalVisibility();
     scheduleTestSignalCheck(0);
   });
-  for (const id of ["bf-test-signal", "bf-dir-path", "bf-headphone-file"]) {
+  // The headphone rows schedule the check themselves (hpfiles.js).
+  for (const id of ["bf-test-signal", "bf-dir-path"]) {
     el(id, HTMLInputElement).addEventListener("input", () => scheduleTestSignalCheck());
   }
   el("btn-detect-sweep", HTMLButtonElement).addEventListener("click", detectSweep);

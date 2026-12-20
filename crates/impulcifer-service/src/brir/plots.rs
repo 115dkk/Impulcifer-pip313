@@ -76,6 +76,7 @@ pub fn headphones(
     left: &FrequencyResponse,
     right: &FrequencyResponse,
     applied: Option<(&FrequencyResponse, &FrequencyResponse)>,
+    recordings: Option<&[(FrequencyResponse, FrequencyResponse)]>,
 ) -> Result<(), DspError> {
     let display = |fr: &FrequencyResponse,
                    applied: Option<&FrequencyResponse>|
@@ -104,12 +105,18 @@ pub fn headphones(
     let (applied_left, applied_right) = applied
         .map(|(left, right)| (Some(left), Some(right)))
         .unwrap_or((None, None));
-    impulcifer_plots::plot_headphones(
+    let recordings = recordings
+        .unwrap_or_default()
+        .iter()
+        .map(|(l, r)| (l.raw.as_slice(), r.raw.as_slice()))
+        .collect::<Vec<_>>();
+    impulcifer_plots::plot_headphones_with_recordings(
         path,
         &display(left, applied_left)?,
         &display(right, applied_right)?,
         left.center_value((100.0, 10000.0)),
         right.center_value((100.0, 10000.0)),
+        &recordings,
     )
     .map_err(error)
 }

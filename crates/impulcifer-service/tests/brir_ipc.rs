@@ -509,3 +509,195 @@ fn brir_validation_preserves_seconds_and_rejects_cli_strings() {
         );
     }
 }
+
+fn headphone_job(temp: &Temp, mut request: Value) -> impulcifer_jobs::registry::PollResult {
+    let jobs = JobRegistry::new();
+    let service = service(temp, jobs.clone());
+    request["dir_path"] = json!(temp.0);
+    let started = service.call("start_brir", vec![request]);
+    assert_eq!(started["ok"], true, "{started}");
+    wait(&jobs, started["data"]["job"]["job_id"].as_str().unwrap())
+}
+
+#[test]
+fn headphone_list_single_and_duplicate_match_single_file() {
+    let temp = Temp::demo();
+    let file = "selected.wav";
+    let path = temp.0.join(file);
+    std::fs::rename(temp.0.join("headphones.wav"), &path).unwrap();
+    let baseline = headphone_job(&temp, json!({"headphone_compensation_file":file}));
+    assert_eq!(
+        baseline.job.status,
+        JobStatus::Succeeded,
+        "{:?}",
+        baseline.job.error
+    );
+    let outputs = [
+        "hesuvi.wav",
+        "hrir.wav",
+        "headphone-responses.wav",
+        "plots/headphones.png",
+    ];
+    let expected = outputs.map(|name| std::fs::read(temp.0.join(name)).unwrap());
+    for (files, duplicates) in [
+        (json!([file]), 0),
+        (json!([file, path, "./selected.wav"]), 2),
+    ] {
+        let poll = headphone_job(&temp, json!({"headphone_files":files}));
+        assert_eq!(
+            poll.job.status,
+            JobStatus::Succeeded,
+            "{:?}",
+            poll.job.error
+        );
+        assert_eq!(
+            poll.job.result.unwrap().get("headphones"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            poll.events
+                .iter()
+                .filter(|e| e.payload["key"] == "cli_headphone_duplicate"
+                    && e.payload["level"] == "WARNING")
+                .count(),
+            duplicates
+        );
+        for (name, bytes) in outputs.iter().zip(&expected) {
+            assert!(
+                std::fs::read(temp.0.join(name)).unwrap() == *bytes,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn headphone_average_reports_files_and_spread() {
+    let temp = Temp::demo();
+    let other = Temp::new();
+    let copy = other.0.join("take 2.wav");
+    std::fs::copy(temp.0.join("headphones.wav"), &copy).unwrap();
+    let poll = headphone_job(
+        &temp,
+        json!({"headphone_files":["headphones.wav",copy,"./headphones.wav"]}),
+    );
+    assert_eq!(
+        poll.job.status,
+        JobStatus::Succeeded,
+        "{:?}",
+        poll.job.error
+    );
+    let report = &poll.job.result.unwrap()["headphones"];
+    assert_eq!(report["files"], json!(["headphones.wav", copy]));
+    let spread = report["spread"].as_array().unwrap();
+    assert_eq!(spread.len(), 5);
+    assert_eq!(spread[0]["lo_hz"], 100.0);
+    assert_eq!(spread[4]["hi_hz"], 20000.0);
+    for row in spread {
+        for ear in ["left_db", "right_db"] {
+            assert!(row[ear].as_f64().unwrap().abs() < 1e-9);
+        }
+    }
+    let logs = |key: &str| {
+        poll.events
+            .iter()
+            .filter(|e| e.payload["key"] == key)
+            .count()
+    };
+    assert_eq!(logs("cli_info_hp_default"), 0);
+    assert_eq!(logs("cli_headphone_duplicate"), 1);
+    assert_eq!(logs("cli_headphone_average"), 1);
+    assert_eq!(logs("cli_headphone_average_file"), 2);
+    assert_eq!(logs("cli_headphone_spread_row"), 5);
+    let readme = std::fs::read_to_string(temp.0.join("README.md")).unwrap();
+    for text in [
+        "## Headphone compensation from averaged recordings",
+        "1. `headphones.wav`",
+        "take 2.wav",
+        "| 100–3000 | 0.0 | 0.0 |",
+        "6 dB or more",
+    ] {
+        assert!(readme.contains(text), "{text}");
+    }
+    assert!(temp.0.join("plots/headphones.png").is_file());
+}
+
+#[test]
+fn headphone_list_rejects_missing_unreadable_and_conflicting_files() {
+    let temp = Temp::demo();
+    let service = service(&temp, JobRegistry::new());
+    for field in ["headphone_measurement_file", "headphone_compensation_file"] {
+        let mut request = json!({"dir_path":temp.0, "headphone_files":["a.wav"]});
+        request[field] = json!("other");
+        let result = service.call("start_brir", vec![request]);
+        assert_eq!(result["error"]["code"], "INVALID_REQUEST", "{result}");
+        assert!(result["error"]["message"].as_str().unwrap().contains(field));
+    }
+    for invalid in [json!("file.wav"), json!([1]), json!([""])] {
+        let result = service.call(
+            "start_brir",
+            vec![json!({"dir_path":temp.0,"headphone_files":invalid})],
+        );
+        assert_eq!(
+            result["error"]["details"]["field"], "headphone_files",
+            "{result}"
+        );
+    }
+    std::fs::write(temp.0.join("bad.wav"), b"not a wav").unwrap();
+    for files in [json!(["missing.wav"]), json!(["headphones.wav", "bad.wav"])] {
+        let poll = headphone_job(&temp, json!({"headphone_files":files}));
+        assert_eq!(poll.job.status, JobStatus::Failed);
+        let error = poll.job.error.unwrap();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(files.as_array().unwrap().last().unwrap().as_str().unwrap()),
+            "{error}"
+        );
+        assert!(!temp.0.join("headphone-responses.wav").exists());
+    }
+}
+
+#[test]
+fn detect_sweep_checks_each_listed_headphone_file() {
+    let temp = Temp::demo();
+    let service = service(&temp, JobRegistry::new());
+    let test = root().join("data/sweep-6.15s-48000Hz-32bit-2.93Hz-24000Hz.wav");
+    let long = temp.0.join("long.wav");
+    impulcifer_io::write_wav(
+        &long,
+        48000,
+        &vec![vec![0.0; 6 * 48000 + 2 * 590540]; 2],
+        16,
+    )
+    .unwrap();
+    std::fs::copy(&long, temp.0.join("another.wav")).unwrap();
+    let files = json!(["headphones.wav", long, "another.wav"]);
+    let result = service.call(
+        "detect_sweep",
+        vec![
+            json!(temp.0),
+            json!({"test_signal":test,"speakers":false,"headphone_files":files}),
+        ],
+    );
+    assert_eq!(
+        result["data"]["test_signal"]["mismatches"],
+        json!([
+            {"file":"long.wav","duration_seconds":12.3},
+            {"file":"another.wav","duration_seconds":12.3}
+        ])
+    );
+    let invalid = service.call(
+        "detect_sweep",
+        vec![
+            json!(temp.0),
+            json!({"test_signal":test,"headphone_files":[1]}),
+        ],
+    );
+    assert_eq!(invalid["error"]["code"], "INVALID_REQUEST");
+    let poll = headphone_job(&temp, json!({"test_signal":test,"headphone_files":files}));
+    assert_eq!(poll.job.status, JobStatus::Failed);
+    assert_eq!(poll.job.error.unwrap()["details"]["path"], json!(long));
+    assert!(!temp.0.join("headphone-responses.wav").exists());
+}

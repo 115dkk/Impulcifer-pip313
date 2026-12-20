@@ -24,7 +24,7 @@ ALL_LANGUAGES = ("en", "ko", "ja", "de", "es", "fr", "ru", "zh_CN", "zh_TW")
 # both themes and English/Korean, and thirteen states once each in dark, English and Korean.
 ANDROID_VIEWS = ("processing", "recovery", "settings", "info")
 ANDROID_ONCE = ("storage-notice", "chooser-folder", "chooser-file", "chooser-no-access", "job-running", "job-succeeded",
-                "job-failed", "job-bar", "tip", "options", "update", "ask", "first-run")
+                "job-failed", "job-bar", "tip", "options", "update", "ask", "first-run", "headphone-files")
 ANDROID_SHOTS = 2 * 2 * (len(ANDROID_VIEWS) + 1) + 2 * len(ANDROID_ONCE)
 DESKTOP_SHOTS = (2 * 2 * 2 * 3 + 2 * 2 * 6 + 2 * 2 * 2 * 2 + 2 * 2 * 2 * 2 + 2 * 2 + 2 * 2 * (len(ADV_TABS) + 1)
                   + 2 * 2 * 2 + 2 * 2 * 2 + 2 * 2 + 2 * 2 * 2 * 2 + 2 * (2 * 2 * 2 * 2) + 3 * (2 * 2 * 2) + 2 * 2 + 2 * 2
@@ -32,7 +32,8 @@ DESKTOP_SHOTS = (2 * 2 * 2 * 3 + 2 * 2 * 6 + 2 * 2 * 2 * 2 + 2 * 2 * 2 * 2 + 2 *
                   + 2 * 2  # bundle 3: lenient, ×2 and input high-pass, English/Korean, dark/light
                   + 2 * 2  # bundle 4: MIMO early interval and ear guard, English/Korean, dark/light
                   + 2  # bundle 5: speaker polarity warnings, English/Korean, dark
-                  + 2)  # test signal file the recordings were not made with, English/Korean, dark
+                  + 2  # test signal file the recordings were not made with, English/Korean, dark
+                  + 2 * 2 * 2 * 3 + 2 * 2)  # headphone WAV list: empty, three files, problems; Studio result (#339)
 EXPECTED_SHOTS = DESKTOP_SHOTS + ANDROID_SHOTS
 # NHK 22.2 as bootstrap describes it (ADR 0007): SMPTE order, each channel's
 # speaker code. 22.2's FL is the ±60° pair, Impulcifer's WL.
@@ -265,7 +266,12 @@ def mock_script(skin, theme, language, scenario):
             {speaker: "FR", left: {db: -3.1, hz: 198.4}, right: {db: -3.7, hz: 198.4}}],
           worst_db: 3.66, exceeded: true, suggested_head_ms: 20.0, residual_db: 3.66};
         return ok({job: {...job(status), error: status === "failed" ? window.galleryBrirError || null : null,
-          result: status === "succeeded" ? {output_path: directory, alignment, low_end} : null},
+          result: status === "succeeded" ? {output_path: directory, alignment, low_end,
+            // Issue #339: three headphone recordings averaged (the reporter's spread).
+            headphones: {files: ["headphones.wav", "headphones_n.wav", "D:/takes/KSC75/headphones.wav"],
+              spread: [[100, 3000, 0.6, 0.7], [3000, 5000, 1.9, 1.7], [5000, 8000, 2.6, 3.5],
+                [8000, 12500, 7.9, 19.3], [12500, 20000, 9.4, 12.1]]
+                .map(([lo_hz, hi_hz, left_db, right_db]) => ({lo_hz, hi_hz, left_db, right_db}))}} : null},
           events: [], next_seq: 1});
       }
       const result = {...meta, created_files: plan(lastRequest).planned_files.map(file => file.path)};
@@ -1115,6 +1121,11 @@ def itd_checks(browser):
     assert page.locator("#brir-alignment-rows tr").count() == 7
     assert page.locator("#brir-alignment .align-flag.warn").count() == 3
     assert "-13.5 dB" in page.locator("#brir-alignment-summary").inner_text()
+    # Issue #339: the averaged recordings and their spread, wide bands flagged.
+    page.locator("#brir-hp-average:not([hidden])").wait_for()
+    assert page.locator("#brir-hp-average-files li").count() == 3
+    assert page.locator("#brir-hp-average-rows tr").count() == 5
+    assert page.locator("#brir-hp-average .hp-spread-wide").count() == 4
     # Issue #338: the low-end warning names the worst ear and the pre-response that fixes it.
     page.locator("#brir-low-end:not([hidden])").wait_for()
     assert page.locator("#brir-low-end-rows tr").count() == 2
@@ -1138,6 +1149,7 @@ def itd_checks(browser):
         page.wait_for_function("status => state.lastJob?.status === status && state.jobId === null", arg=status)
         assert page.locator("#brir-alignment").is_hidden()
         assert page.locator("#brir-low-end").is_hidden()
+        assert page.locator("#brir-hp-average").is_hidden()
 
     # Missing older fields become null; headphone measurements never replace
     # the session's speaker references, and a different folder sees none.
@@ -2205,6 +2217,27 @@ def headphone_file_checks(browser):
         assert request["headphone_compensation_file"] == "my headphones.wav", request
         assert "headphone_measurement_file" not in request, request
 
+        # Issue #339: two or more recordings go out as headphone_files; one stays the single key.
+        remove_first = page.locator("#bf-hp-file-list .hp-file-item").first.locator("[data-hp-remove]")
+        assert remove_first.is_disabled(), "the only row cannot be removed"
+        page.locator("#bf-hp-file-add").click()
+        page.locator("#bf-headphone-file-2").fill("headphones_n.wav")
+        page.locator("#bf-hp-file-add").click()
+        page.locator("#bf-headphone-file-3").fill("D:/takes/KSC75/headphones.wav")
+        assert "3" in page.locator("#bf-hp-files-status").inner_text()
+        request = request_brir(page)
+        assert request["headphone_files"] == ["my headphones.wav", "headphones_n.wav", "D:/takes/KSC75/headphones.wav"], request
+        assert "headphone_compensation_file" not in request, request
+        page.locator("#bf-headphone-file-3").fill("headphones_n.wav")
+        third = page.locator("#bf-hp-file-list .hp-file-item").nth(2)
+        assert third.get_attribute("data-state") == "warn"
+        assert third.locator("[data-hp-msg]").inner_text() == page.evaluate("fmt(t('message_headphone_file_duplicate'), {row: '2'})")
+        third.locator("[data-hp-remove]").click()
+        page.locator("#bf-hp-file-list .hp-file-item").nth(1).locator("[data-hp-remove]").click()
+        assert page.locator("#bf-hp-file-list .hp-file-item").count() == 1 and remove_first.is_disabled()
+        request = request_brir(page)
+        assert request["headphone_compensation_file"] == "my headphones.wav" and "headphone_files" not in request, request
+
         page.locator("#bf-hp-source").select_option("file")
         assert not page.locator("#bf-hp-folder-row").is_visible() and page.locator("#bf-hp-file-block").is_visible()
         page.locator("#bf-hp-file-block .btn-link").click()
@@ -2674,6 +2707,7 @@ ANDROID_REQUEST_STATES = {
     "room measurement file": "h.open('dis-room'); h.set('bf-room-source','file'); h.set('bf-room-file','D:/Measurements/living room.mdat');",
     "headphone measurement file": "h.open('dis-headphone'); h.set('bf-hp-source','file'); h.set('bf-hp-file','D:/Measurements/headphones.mdat');",
     "headphone file": "h.open('dis-headphone'); h.set('bf-headphone-file','/x/headphones-2.wav');",
+    "headphone files": "h.open('dis-headphone'); h.set('bf-headphone-file','/x/headphones.wav'); document.getElementById('bf-hp-file-add').click(); h.set('bf-headphone-file-2','/x/headphones_n.wav');",
     "custom EQ": "h.open('dis-eq'); setEqChoice('both', {mode: 'off'}); setEqChoice('left', {mode: 'file', path: '/x/HD800S left.csv'});",
     "virtual bass manual": "h.open('dis-vbass'); h.set('bf-vbass-mode','manual'); h.set('bf-vbass-freq','120'); h.set('bf-vbass-hp','20'); h.set('bf-vbass-polarity','invert');",
     "virtual bass Harman": "h.open('dis-vbass'); document.getElementById('bf-vbass-target-harman').click();",
@@ -3486,6 +3520,16 @@ def android_shots(browser, output):
         shots.append(shoot_android(page, output, f"android-tip-{tag}", errors))
         page.locator("#tip-sheet-close").click()
         page.locator("#dis-room .disclosure-head").click()
+        # Issue #339: the headphone recordings list on the phone, two files and a duplicate.
+        page.locator("#dis-headphone .disclosure-head").click()
+        page.locator("#bf-headphone-file").fill("headphones.wav")
+        page.locator("#bf-hp-file-add").click()
+        page.locator("#bf-headphone-file-2").fill("headphones_n.wav")
+        page.locator("#bf-hp-file-add").click()
+        page.locator("#bf-headphone-file-3").fill("headphones_n.wav")
+        page.locator("#dis-headphone").scroll_into_view_if_needed()
+        shots.append(shoot_android(page, output, f"android-headphone-files-{tag}", errors))
+        page.locator("#dis-headphone .disclosure-head").click()
         page.evaluate("void confirmDialog(t('message_headphones_mono_warning'))")
         page.locator("#ask-modal:not([hidden])").wait_for()
         shots.append(shoot_android(page, output, f"android-ask-{tag}", errors))
@@ -3738,6 +3782,36 @@ def render_gallery(output):
                     page.locator("#bf-brir-file-result tbody tr").nth(3).locator('select[data-room-field="slot"]').select_option("FR")
                 page.locator("#bf-brir-file-block").scroll_into_view_if_needed()
                 shots.append(shoot(page, output, f"processing-brir-file-{skin}-{language}-{theme}-{kind}", errors))
+            context.close()
+        # Issue #339: the headphone recordings list (WAV files) in its states, and the result
+        # block of a job that averaged three recordings.
+        for skin, theme, language in itertools.product(SKINS, THEMES, LANGUAGES):
+            context, page, errors = open_page(browser, skin, theme, language, "idle")
+            navigate(page, "processing")
+            disclosure(page, "headphone", True)
+            page.locator("#dis-headphone").scroll_into_view_if_needed()
+            shots.append(shoot(page, output, f"processing-headphone-wav-{skin}-{language}-{theme}-default", errors))
+            page.locator("#bf-headphone-file").fill("headphones.wav")
+            page.locator("#bf-hp-file-add").click()
+            page.locator("#bf-headphone-file-2").fill("headphones_n.wav")
+            page.locator("#bf-hp-file-add").click()
+            page.locator("#bf-headphone-file-3").fill("D:/takes/KSC75/headphones.wav")
+            page.locator("#dis-headphone").scroll_into_view_if_needed()
+            shots.append(shoot(page, output, f"processing-headphone-wav-{skin}-{language}-{theme}-average", errors))
+            page.locator("#bf-headphone-file-3").fill("headphones_n.wav")
+            page.locator("#bf-hp-file-add").click()
+            page.locator("#bf-headphone-file-4").fill("headphones_nn.wav")
+            # The test signal check's verdict for one row, as the service reports it.
+            page.evaluate("setHeadphoneSweepMismatches([{file: 'headphones_nn.wav', duration_seconds: 5.13}], 6.15)")
+            assert page.locator('#bf-hp-file-list .hp-file-item[data-state="error"]').count() == 1
+            assert page.locator("#bf-hp-files-status.hp-files-average").count() == 0, "a failing row takes the average promise away"
+            page.locator("#dis-headphone").scroll_into_view_if_needed()
+            shots.append(shoot(page, output, f"processing-headphone-wav-{skin}-{language}-{theme}-problems", errors))
+            if skin == "studio":  # Stable shows a job in its dialog, without the result reports
+                page.locator("#btn-generate-brir").click()
+                page.locator("#brir-hp-average:not([hidden])").wait_for()
+                page.locator("#brir-hp-average").scroll_into_view_if_needed()
+                shots.append(shoot(page, output, f"processing-headphone-average-{skin}-{language}-{theme}", errors))
             context.close()
         for skin, theme, language in itertools.product(SKINS, THEMES, LANGUAGES):
             context, page, errors = open_page(browser, skin, theme, language, "idle")

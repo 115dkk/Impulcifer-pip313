@@ -30,6 +30,7 @@ pub struct ProcessingConfig {
     pub headphone_measurement_file: Option<String>,
     pub headphone_measurement_map: Option<String>,
     pub headphone_compensation_file: Option<String>,
+    pub headphone_files: Vec<String>,
     pub fs: Option<u32>,
     pub plot: bool,
     pub interactive_plots: bool,
@@ -122,6 +123,7 @@ impl Default for ProcessingConfig {
             headphone_measurement_file: None,
             headphone_measurement_map: None,
             headphone_compensation_file: None,
+            headphone_files: Vec::new(),
             fs: None,
             plot: false,
             interactive_plots: false,
@@ -231,7 +233,7 @@ pub const FIELD_NAMES: [&str; 33] = [
 ];
 
 /// 3.x-only options, separate from the frozen 2.x dataclass surface.
-pub const EXTENSION_FIELD_NAMES: [&str; 47] = [
+pub const EXTENSION_FIELD_NAMES: [&str; 48] = [
     "room_range",
     "room_volume",
     "schroeder_freq",
@@ -268,6 +270,7 @@ pub const EXTENSION_FIELD_NAMES: [&str; 47] = [
     "brir_recording_sweep",
     "headphone_measurement_file",
     "headphone_measurement_map",
+    "headphone_files",
     "room_tuning2_dip_limit",
     "room_tuning2_low_protect",
     "room_tuning2_bands",
@@ -490,6 +493,21 @@ impl ProcessingConfig {
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
         };
+        if !self.headphone_files.is_empty() {
+            if set(&self.headphone_measurement_file) || set(&self.headphone_compensation_file) {
+                return Err(invalid(
+                    "headphone_files",
+                    "cannot be used with headphone_measurement_file or headphone_compensation_file",
+                ));
+            }
+            if self
+                .headphone_files
+                .iter()
+                .any(|file| file.trim().is_empty())
+            {
+                return Err(invalid("headphone_files", "expected non-empty file paths"));
+            }
+        }
         let recording_file = set(&self.brir_recording_file);
         if recording_file && set(&self.brir_measurement_file) {
             return Err(invalid(

@@ -222,6 +222,7 @@ SCENARIOS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ("--fs=44100", "--output_truehd_layouts", "--jamesdsp", "--hangloose"),
         "3.0.0",
     ),
+    ("headphone_average", ("--headphone_files=headphones.wav", "--headphone_files=headphones_n.wav"), "3.26.0"),
     ("no_headphone_compensation", ("--no_headphone_compensation",), "3.0.0"),
     # ADR 0007: the demo's seven speakers write every channel-order file with
     # the missing speakers silent.
@@ -298,6 +299,8 @@ def combined(hashes: dict[str, str]) -> str:
 
 def run(binary: Path, root: Path, work: Path, args: tuple[str, ...], env: dict[str, str]) -> Run:
     shutil.copytree(root / DEMO, work)
+    if "--headphone_files=headphones_n.wav" in args:
+        shutil.copyfile(work / "headphones.wav", work / "headphones_n.wav")
     start = time.perf_counter()
     result = subprocess.run(
         [str(binary), f"--dir_path={work}", f"--test_signal={root / TEST_SIGNAL}", *args],

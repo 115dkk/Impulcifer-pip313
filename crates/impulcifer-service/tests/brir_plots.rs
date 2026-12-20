@@ -393,6 +393,7 @@ fn headphones_chart_receives_the_applied_correction() {
         &hp.left,
         &hp.right,
         Some((&left, &right)),
+        None,
     )
     .unwrap();
     assert!(!left.equalization.is_empty());

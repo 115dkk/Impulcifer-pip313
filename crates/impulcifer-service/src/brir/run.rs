@@ -3,7 +3,7 @@ use super::{
     discovery::discover,
     eq_select::EqChoices,
     estimator::open_with_events,
-    inputs::load_inputs,
+    inputs::load_inputs_with_report,
     outputs::{low_end_summary_args, write_outputs_checked},
     sweep_grid::{recording_test_signal_mismatch, test_signal_mismatches},
 };
@@ -29,6 +29,7 @@ pub struct BrirRun {
     pub output_path: PathBuf,
     pub alignment: Value,
     pub low_end: Option<LowEndReport>,
+    pub headphones: Value,
 }
 
 fn one_decimal(value: f64) -> f64 {
@@ -144,6 +145,7 @@ struct Observer<'a, 'b> {
     directory: &'a Path,
     estimator: &'a impulcifer_dsp::estimator::SweepEstimator,
     headphone: Option<(FrequencyResponse, FrequencyResponse)>,
+    headphone_recordings: Option<&'a [(FrequencyResponse, FrequencyResponse)]>,
     alignment: Option<AlignmentReport>,
 }
 impl StageObserver for Observer<'_, '_> {
@@ -686,6 +688,7 @@ impl StageObserver for Observer<'_, '_> {
                 headphone_left,
                 headphone_right,
                 Some((&applied_left, &applied_right)),
+                self.headphone_recordings,
             )?;
         }
         Ok(())
@@ -911,7 +914,7 @@ pub(crate) fn run_with_choices(
             );
         }
         events.check_cancelled()?;
-        let inputs = load_inputs(&dir, &estimator, config, &mut events)?;
+        let (inputs, report) = load_inputs_with_report(&dir, &estimator, config, &mut events)?;
         let vbass_crossover = inputs
             .vbass
             .as_ref()
@@ -951,6 +954,7 @@ pub(crate) fn run_with_choices(
             directory: &dir.dir,
             estimator: &estimator,
             headphone,
+            headphone_recordings: report.as_ref().map(|r| r.recordings.as_slice()),
             alignment: None,
         };
         let mut outputs = run_pipeline(config, inputs, &mut observer)?;
@@ -958,13 +962,29 @@ pub(crate) fn run_with_choices(
             outputs.alignment = alignment;
         }
         events.check_cancelled()?;
-        let written =
-            write_outputs_checked(&dir.dir, &outputs, config, i18n, &estimator, &mut events)?;
+        let written = write_outputs_checked(
+            &dir.dir,
+            &outputs,
+            config,
+            i18n,
+            &estimator,
+            &mut events,
+            report.as_ref(),
+        )?;
         events.check_cancelled()?;
         Ok(BrirRun {
             output_path: written.hesuvi,
             alignment: alignment_json(&outputs.alignment),
             low_end: outputs.low_end,
+            headphones: report.map_or(Value::Null, |r| {
+                json!({
+                    "files":r.files,
+                    "spread":r.spread.iter().map(|band| json!({
+                        "lo_hz":band.lo_hz, "hi_hz":band.hi_hz,
+                        "left_db":band.left_db, "right_db":band.right_db,
+                    })).collect::<Vec<_>>(),
+                })
+            }),
         })
     })();
     // An observer cancellation is carried through a DSP error; retain the job contract.

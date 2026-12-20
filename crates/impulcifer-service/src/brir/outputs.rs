@@ -854,7 +854,7 @@ pub fn write_outputs(
     i18n: &Catalog,
     estimator: &SweepEstimator,
 ) -> Result<WrittenOutputs, BrirError> {
-    write_outputs_checked(dir, outputs, config, i18n, estimator, &mut Silent)
+    write_outputs_checked(dir, outputs, config, i18n, estimator, &mut Silent, None)
 }
 
 pub(crate) fn write_outputs_checked(
@@ -864,6 +864,7 @@ pub(crate) fn write_outputs_checked(
     i18n: &Catalog,
     estimator: &SweepEstimator,
     events: &mut dyn BrirEvents,
+    headphones: Option<&super::inputs::HeadphoneReport>,
 ) -> Result<WrittenOutputs, BrirError> {
     let mut files = Vec::new();
     events.check_cancelled()?;
@@ -873,7 +874,34 @@ pub(crate) fn write_outputs_checked(
     let date = i18n.readme_date.clone().unwrap_or_else(local_date);
     let readme = dir.join("README.md");
     // Python open(..., "w") uses the host's native text-mode newline.
-    let content = render_readme_with_layouts(&outputs.readme, Some(outputs), i18n, &date);
+    let mut content = render_readme_with_layouts(&outputs.readme, Some(outputs), i18n, &date);
+    if let Some(report) = headphones {
+        let t = |key: &str| i18n.translate(key, &json!({}));
+        content.push_str(&format!(
+            "## {}\n\n",
+            t("cli_readme_headphone_average_title")
+        ));
+        for (i, file) in report.files.iter().enumerate() {
+            content.push_str(&i18n.translate(
+                "cli_readme_headphone_average_file",
+                &json!({"index":i+1, "file":file}),
+            ));
+            content.push('\n');
+        }
+        content.push_str(&format!(
+            "\n| Hz | {} (dB) | {} (dB) |\n|---|---:|---:|\n",
+            t("cli_readme_left_ear"),
+            t("cli_readme_right_ear")
+        ));
+        for band in &report.spread {
+            content.push_str(&i18n.translate(
+                "cli_readme_headphone_spread_row",
+                &super::inputs::spread_args(band),
+            ));
+            content.push('\n');
+        }
+        content.push_str(&format!("\n{}\n\n", t("cli_readme_headphone_spread_note")));
+    }
     let content = if cfg!(windows) {
         content.replace('\n', "\r\n")
     } else {

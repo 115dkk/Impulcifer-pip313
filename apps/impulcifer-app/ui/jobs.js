@@ -225,6 +225,7 @@ function followMainJob(job) {
   if (job.kind === "brir") {
     renderAlignment(null);
     renderLowEnd(null);
+    renderHeadphoneAverage(null);
   }
   resetRecorderStatus();
   followJob(state, job, MAIN_JOB);
@@ -293,6 +294,7 @@ function finishMainJob(job) {
       completeSteps();
       renderAlignment(job.result?.alignment ?? null);
       renderLowEnd(job.result?.low_end ?? null);
+      renderHeadphoneAverage(job.result?.headphones ?? null);
       if (state.lastOutputDir) el("btn-open-output", HTMLButtonElement).hidden = false;
     } else {
       renderAlignment(null);
@@ -322,6 +324,7 @@ function renderJobs() {
   if (state.lastJob?.kind === "brir" && state.lastJob.status === "succeeded") {
     renderAlignment(state.lastJob.result?.alignment ?? null);
     renderLowEnd(state.lastJob.result?.low_end ?? null);
+    renderHeadphoneAverage(state.lastJob.result?.headphones ?? null);
   }
 }
 

@@ -34,6 +34,13 @@ tests = ["impulcifer-dsp::head_crop_detects_pre_peak_bass_but_not_a_causal_tail"
 note = "3.25.0: compare the head crop with the uncropped low-frequency response. Warn by default; optionally extend the shared pre-response up to 50 ms."
 
 [[feature]]
+id = "brir.headphone_average"
+kind = "stage"
+status = "implemented"
+tests = ["impulcifer-dsp::headphone_average_removes_volume_and_preserves_ear_balance", "impulcifer-dsp::headphone_average_uses_power_for_a_narrow_dip", "impulcifer-dsp::headphone_average_uses_first_grid_and_log_interpolation", "impulcifer-dsp::headphone_spread_keeps_ear_difference_and_clips_at_nyquist", "impulcifer-dsp::headphone_average_rejects_too_few_or_different_rates", "impulcifer-service::headphone_list_single_and_duplicate_match_single_file", "impulcifer-service::headphone_average_reports_files_and_spread", "impulcifer-service::headphone_list_rejects_missing_unreadable_and_conflicting_files", "impulcifer-service::detect_sweep_checks_each_listed_headphone_file", "impulcifer-cli::cli_headphone_files_append_in_order"]
+note = "Explicit headphone recordings are centred per wearing and power-averaged per ear. The report lists distinct recordings and the peak spread per band."
+
+[[feature]]
 id = "brir.test_signal_mismatch"
 kind = "stage"
 status = "implemented"
