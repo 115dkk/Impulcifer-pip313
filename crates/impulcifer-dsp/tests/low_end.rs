@@ -221,3 +221,15 @@ fn extended_head_matches_an_explicit_crop_for_lfe_and_both_bass_engines() {
         );
     }
 }
+
+#[test]
+fn a_band_the_crop_silences_reads_the_floor_not_infinity() {
+    // An impulse at sample zero sits under the Hann window's first (zero) sample,
+    // so the crop removes everything; the change must stay finite for JSON.
+    let mut ir = vec![0.0; 48_000];
+    ir[0] = 1.0;
+    let loss = impulcifer_dsp::stages::low_end::ear_loss(&ir, 48_000, 0, 0, 48);
+    assert!(loss.db.is_finite(), "{loss:?}");
+    assert_eq!(loss.db, impulcifer_dsp::stages::low_end::MIN_DB);
+    assert!(serde_json::to_value(&loss).unwrap()["db"].is_number());
+}

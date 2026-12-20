@@ -9,6 +9,8 @@ use serde::Serialize;
 pub const LOOKBACK_MS: f64 = 50.0;
 pub const TAIL_MS: f64 = 500.0;
 pub const THRESHOLD_DB: f64 = 0.5;
+/// The floor of a band's change: a band the crop removes entirely reads -120 dB.
+pub const MIN_DB: f64 = -120.0;
 pub const CANDIDATES_MS: [f64; 11] = [2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +127,9 @@ impl<'a> Reference<'a> {
             if self.power[i] == 0.0 {
                 continue;
             }
-            let db = 10.0 * (power / self.power[i]).log10();
+            // A band the crop silences entirely stays a finite number (JSON has no
+            // infinity, and the screen and README print every value).
+            let db = (10.0 * (power / self.power[i]).log10()).max(MIN_DB);
             if worst.hz == 0.0 || db.abs() > worst.db.abs() {
                 worst = EarLoss { db, hz: centre(i) };
             }

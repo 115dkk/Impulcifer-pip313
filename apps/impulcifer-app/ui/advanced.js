@@ -119,8 +119,8 @@ function renderLowEnd(report) {
   }
   /** @param {number} value */
   const ms = (value) => value.toFixed(1);
-  /** @param {number} value */
-  const db = (value) => `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
+  /** @param {number | null} value */
+  const db = (value) => (typeof value === "number" && Number.isFinite(value) ? `${value > 0 ? "+" : ""}${value.toFixed(1)}` : "–");
   const extended = report.mode === "extend" && report.effective_head_ms > report.requested_head_ms;
   const title = $("brir-low-end-title");
   title.replaceChildren();
@@ -136,7 +136,7 @@ function renderLowEnd(report) {
   for (const speaker of report.speakers) {
     for (const ear of /** @type {const} */ (["left", "right"])) {
       const loss = speaker[ear];
-      if (!worst || Math.abs(loss.db) > Math.abs(worst.loss.db)) worst = { speaker: speaker.speaker, ear, loss };
+      if (!worst || Math.abs(loss.db ?? 0) > Math.abs(worst.loss.db ?? 0)) worst = { speaker: speaker.speaker, ear, loss };
     }
   }
   const body = $("brir-low-end-body");
@@ -173,7 +173,7 @@ function renderLowEnd(report) {
       td.className = "num mono";
       const loss = speaker[ear];
       td.textContent = `${db(loss.db)} dB · ${Math.round(loss.hz)} Hz`;
-      if (Math.abs(loss.db) > report.threshold_db) td.classList.add("low-end-over");
+      if (Math.abs(loss.db ?? 0) > report.threshold_db) td.classList.add("low-end-over");
       tr.append(td);
     }
     rows.append(tr);
