@@ -578,6 +578,13 @@
               <label for="ba-head-ms" data-i18n="studio_adv_label_pre_response">Pre-response:</label>
               <div><span class="unit-field"><input type="number" inputmode="decimal" id="ba-head-ms" value="1.0" step="0.1" min="0"><span class="unit" data-i18n="studio_adv_unit_ms">ms</span></span></div>
             </div>
+            <div class="field-row">
+              <span class="field-label"><label for="ba-head-mode" data-i18n="label_head_mode">When the low end is cut:</label><span class="tip"><button type="button" class="info-tip" aria-label="More information" aria-describedby="ba-head-mode-tip"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 11v5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="7.75" r="1.1" fill="currentColor"/></svg></button><span role="tooltip" id="ba-head-mode-tip" class="tip-bubble" data-i18n="tooltip_head_mode">Warn only: crops at the value above and shows a warning in the result when the low end changes by more than 0.5 dB. Extend pre-response: lengthens the pre-response of every speaker until the change is at most 0.5 dB. Playback delay grows by the same amount.</span></span></span>
+              <select id="ba-head-mode">
+                <option value="warn" selected data-i18n="option_head_mode_warn">Warn only</option>
+                <option value="extend" data-i18n="option_head_mode_extend">Extend pre-response (up to 50 ms)</option>
+              </select>
+            </div>
             <div class="field-row" id="ba-itd-mode-row">
               <label for="ba-itd-mode" data-i18n="label_itd_mode">Ear timing (ITD):</label>
               <div class="adv-stack">
@@ -918,6 +925,25 @@
         </div>
         <p class="hint open-failed" id="brir-open-failed" role="status" hidden></p>
         <ol class="steps" id="brir-steps" hidden></ol>
+        <section class="align-report low-end-report" id="brir-low-end" hidden aria-labelledby="brir-low-end-title">
+          <div class="align-head">
+            <h4 class="align-title" id="brir-low-end-title"></h4>
+          </div>
+          <p class="low-end-body" id="brir-low-end-body"></p>
+          <div class="align-table-wrap">
+            <table class="align-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="th_itd_speaker">Speaker</th>
+                  <th scope="col" class="num" data-i18n="eq_slot_left">Left ear</th>
+                  <th scope="col" class="num" data-i18n="eq_slot_right">Right ear</th>
+                </tr>
+              </thead>
+              <tbody id="brir-low-end-rows"></tbody>
+            </table>
+          </div>
+          <p class="hint" id="brir-low-end-hint"></p>
+        </section>
         <section class="align-report" id="brir-alignment" hidden aria-labelledby="brir-alignment-title">
           <div class="align-head">
             <h4 class="align-title" id="brir-alignment-title" data-i18n="label_itd_report">Interaural time differences</h4>

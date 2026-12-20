@@ -405,6 +405,15 @@ pub static EXTENSION_OPTIONS: &[CliOption] = &[
         help: "How layout files fill LFE tracks: none (default), the measured or phantom front center (center), or a 120 Hz low-pass power average of every measured speaker (all).",
     },
     CliOption {
+        flag: "--head_mode",
+        short: None,
+        dest: "head_mode",
+        kind: CliType::Str,
+        choices: &["warn", "extend"],
+        default: CliDefault::Suppressed,
+        help: "What to do when the head crop removes low-frequency energy that arrives before the peak: warn (default) reports it, extend lengthens the pre-response (--c) for every speaker until the loss is at most 0.5 dB, up to 50 ms.",
+    },
+    CliOption {
         flag: "--itd_mode",
         short: None,
         dest: "itd_mode",

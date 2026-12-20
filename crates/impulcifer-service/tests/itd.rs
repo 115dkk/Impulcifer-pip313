@@ -31,6 +31,15 @@ fn has_log(poll: &PollResult, key: &str) -> bool {
     poll.events.iter().any(|event| event.payload["key"] == key)
 }
 
+/// The cut warning has one key per ear (`cli_low_end_cut_warning_left`/`_right`).
+fn has_log_prefix(poll: &PollResult, prefix: &str) -> bool {
+    poll.events.iter().any(|event| {
+        event.payload["key"]
+            .as_str()
+            .is_some_and(|key| key.starts_with(prefix))
+    })
+}
+
 #[test]
 fn brir_result_carries_the_alignment_report() {
     let temp = Temp::demo();
@@ -70,6 +79,89 @@ fn brir_result_carries_the_alignment_report() {
 }
 
 #[test]
+fn brir_reports_head_loss_and_logs_only_when_exceeded() {
+    for mode in ["warn", "extend"] {
+        let temp = Temp::demo();
+        let poll = run(&temp, json!({"dir_path":temp.0, "head_mode":mode}));
+        let report = &poll.job.result.as_ref().unwrap()["low_end"];
+        eprintln!("DEMO_LOW_END={report}");
+        assert_eq!(report["mode"], mode);
+        assert_eq!(report["speakers"].as_array().unwrap().len(), 7);
+        assert_eq!(report["requested_head_ms"], 1.0);
+        assert_eq!(report["effective_head_ms"], 1.0);
+        assert_eq!(report["exceeded"], false);
+        assert!(!has_log_prefix(&poll, "cli_low_end_cut_warning"));
+        assert!(!has_log(&poll, "cli_low_end_head_extended"));
+        let readme = std::fs::read_to_string(temp.0.join("README.md")).unwrap();
+        assert!(!readme.contains("## Low end cut by the pre-response you set"));
+    }
+}
+
+#[test]
+fn mixed_phase_recording_reports_the_requested_loss_in_both_modes() {
+    use impulcifer_dsp::{conv, estimator::SweepEstimator, windows};
+    let fs = 48_000;
+    let sweep = SweepEstimator::new(0.1, fs).unwrap().test_signal;
+    let mut ir = vec![0.0; 6000];
+    ir[4800] = 0.25;
+    for (i, w) in windows::hann(960, true).into_iter().enumerate() {
+        ir[4176 + i] += 0.001 * w * (std::f64::consts::TAU * (i as f64 - 624.0) / 240.0).cos();
+    }
+    let mut recording = vec![0.0; 96_000];
+    recording.extend(conv::convolve(&sweep, &ir, conv::Mode::Full));
+    recording.resize(sweep.len() + 192_000, 0.0);
+    for (mode, level, key) in [
+        ("warn", "WARNING", "cli_low_end_cut_warning_left"),
+        ("extend", "INFO", "cli_low_end_head_extended"),
+    ] {
+        let temp = Temp::new();
+        write_wav(
+            &temp.0.join("test.wav"),
+            fs,
+            std::slice::from_ref(&sweep),
+            32,
+        )
+        .unwrap();
+        write_wav(
+            &temp.0.join("FL.wav"),
+            fs,
+            &[recording.clone(), recording.clone()],
+            32,
+        )
+        .unwrap();
+        let poll = run(
+            &temp,
+            json!({"dir_path":temp.0,"head_mode":mode,"do_room_correction":false,"do_headphone_compensation":false}),
+        );
+        let report = &poll.job.result.as_ref().unwrap()["low_end"];
+        assert_eq!(report["exceeded"], true, "{report}");
+        assert!(report["speakers"][0]["left"]["db"].as_f64().unwrap() < -1.0);
+        assert_eq!(report["suggested_head_ms"], 20.0);
+        let log = poll
+            .events
+            .iter()
+            .find(|e| e.payload["key"] == key)
+            .unwrap();
+        assert_eq!(log.payload["level"], level);
+        let message = log.payload["message"].as_str().unwrap();
+        assert!(message.contains("19.0 ms"), "{message}");
+        let readme = std::fs::read_to_string(temp.0.join("README.md")).unwrap();
+        assert!(
+            readme.contains("## Low end cut by the pre-response you set")
+                && readme.contains("- FL: left")
+        );
+        assert!(readme.contains("19.0 ms"));
+        if mode == "warn" {
+            assert_eq!(report["effective_head_ms"], 1.0);
+            assert!(message.contains("198 Hz"));
+        } else {
+            assert_eq!(report["effective_head_ms"], 20.0);
+            assert!(report["residual_db"].as_f64().unwrap() <= 0.5);
+        }
+    }
+}
+
+#[test]
 fn itd_symmetric_on_the_demo_makes_the_pairs_symmetric() {
     let off = Temp::demo();
     let off_poll = run(&off, json!({"dir_path":off.0}));
@@ -105,11 +197,16 @@ fn itd_symmetric_on_the_demo_makes_the_pairs_symmetric() {
 #[test]
 fn itd_off_output_is_byte_identical_to_today() {
     let root = root().canonicalize().unwrap();
-    let baseline = root
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .join("target/release/impulcifer.exe");
+    // A checkout directly under the drive root has no grandparent. Allow a
+    // saved pre-change binary instead of assuming a nested worktree layout.
+    let baseline = std::env::var_os("IMPULCIFER_BASELINE_CLI")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            root.ancestors()
+                .nth(2)
+                .unwrap_or(&root)
+                .join("target/release/impulcifer.exe")
+        });
     if !baseline.is_file() {
         eprintln!("SKIP baseline CLI is absent: {}", baseline.display());
         return;

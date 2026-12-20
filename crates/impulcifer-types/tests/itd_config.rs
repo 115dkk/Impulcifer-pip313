@@ -10,11 +10,26 @@ fn message(config: &ProcessingConfig) -> String {
 }
 
 #[test]
+fn head_mode_defaults_and_validation() {
+    assert_eq!(ProcessingConfig::default().head_mode, "warn");
+    assert_eq!(ProcessingConfig::oracle_defaults().head_mode, "warn");
+    assert!(EXTENSION_FIELD_NAMES.contains(&"head_mode"));
+    let invalid = ProcessingConfig {
+        head_mode: "auto".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        message(&invalid),
+        "invalid value for head_mode: must be warn or extend"
+    );
+}
+
+#[test]
 fn itd_config_defaults_and_validation() {
     let defaults = ProcessingConfig::default();
     assert_eq!(defaults.itd_mode, "off");
     assert_eq!(defaults.head_radius, None);
-    assert_eq!(EXTENSION_FIELD_NAMES.len(), 46);
+    assert_eq!(EXTENSION_FIELD_NAMES.len(), 47);
     assert!(EXTENSION_FIELD_NAMES.contains(&"itd_mode"));
     assert!(EXTENSION_FIELD_NAMES.contains(&"head_radius"));
 

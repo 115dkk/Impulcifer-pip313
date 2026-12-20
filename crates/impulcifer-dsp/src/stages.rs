@@ -7,6 +7,7 @@ pub mod equalize;
 pub mod fill;
 pub mod headphone;
 pub mod lfe;
+pub mod low_end;
 pub mod readme;
 pub mod room;
 pub mod room_tuning;

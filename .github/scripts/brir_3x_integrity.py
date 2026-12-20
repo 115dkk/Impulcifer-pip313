@@ -56,6 +56,7 @@ SOURCE_DATE_EPOCH = "1763078400"
 # runs a room correction mode.
 SCENARIOS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("default", (), "3.0.0"),
+    ("head_extend", ("--head_mode=extend",), "3.25.0"),
     (
         "room_measurement_file_rew",
         (f"--room_measurement_file={PROJECT_ROOT / 'crates/impulcifer-io/tests/fixtures/rew_two_irs_and_fr.mdat'}",),

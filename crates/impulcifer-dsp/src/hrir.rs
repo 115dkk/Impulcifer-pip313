@@ -167,6 +167,38 @@ pub fn compact_tracks(tracks: &[Vec<f64>], order: &[&str]) -> (Vec<Vec<f64>>, Ve
         .unzip()
 }
 
+pub(crate) fn head_samples(head_ms: f64, fs: u32) -> Result<usize, DspError> {
+    if !head_ms.is_finite() || head_ms < 0.0 {
+        return Err(DspError::InvalidArgument(
+            "head duration must be nonnegative".into(),
+        ));
+    }
+    Ok((head_ms * fs as f64 / 1000.0) as usize)
+}
+
+/// The two ears share a crop origin, including the optional speaker delay.
+pub(crate) fn crop_anchor(
+    speaker: &str,
+    left: &ImpulseResponse,
+    right: &ImpulseResponse,
+    fs: u32,
+    use_speaker_delays: bool,
+) -> Result<(usize, usize), DspError> {
+    let delay = if use_speaker_delays {
+        let index = SPEAKER_NAMES
+            .iter()
+            .position(|name| *name == speaker)
+            .ok_or_else(|| DspError::InvalidArgument("unknown speaker delay".into()))?;
+        decay::py_round(SPEAKER_DELAYS[index] * fs as f64) as usize
+    } else {
+        0
+    };
+    let peak = left
+        .peak_index(0, None, 0.12589)
+        .min(right.peak_index(0, None, 0.12589));
+    Ok((peak, delay))
+}
+
 impl Hrir {
     /// Python dict.get, core/hrir.py:383-395; p08_demo_*.json.
     pub fn get(&self, speaker: &str) -> Option<&SpeakerIrs> {
@@ -371,12 +403,7 @@ impl Hrir {
         head_ms: f64,
         use_speaker_delays: bool,
     ) -> Result<(), DspError> {
-        if !head_ms.is_finite() || head_ms < 0.0 {
-            return Err(DspError::InvalidArgument(
-                "head duration must be nonnegative".into(),
-            ));
-        }
-        let head = (head_ms * self.fs as f64 / 1000.0) as usize;
+        let head = head_samples(head_ms, self.fs)?;
         // Built lazily: Python creates the Hann only after both ears are known
         // to hold at least `head` samples, so a huge head_ms on short IRs
         // must not allocate.
@@ -387,20 +414,9 @@ impl Hrir {
                     "both ears required for head cropping".into(),
                 ));
             };
-            let speaker_delay = if use_speaker_delays {
-                let index = SPEAKER_NAMES
-                    .iter()
-                    .position(|name| *name == s.speaker)
-                    .ok_or_else(|| DspError::InvalidArgument("unknown speaker delay".into()))?;
-                decay::py_round(SPEAKER_DELAYS[index] * self.fs as f64) as usize
-            } else {
-                0
-            };
-            let delay = speaker_delay + head;
-            let start = left
-                .peak_index(0, None, 0.12589)
-                .min(right.peak_index(0, None, 0.12589))
-                .saturating_sub(delay);
+            let (peak, speaker_delay) =
+                crop_anchor(&s.speaker, left, right, self.fs, use_speaker_delays)?;
+            let start = peak.saturating_sub(speaker_delay.saturating_add(head));
             left.data = left.data[start.min(left.len())..].to_vec();
             right.data = right.data[start.min(right.len())..].to_vec();
             if left.len() >= head && right.len() >= head {

@@ -92,6 +92,7 @@ pub struct ProcessingConfig {
     pub do_equalization: bool,
     pub remove_silent_channels: bool,
     pub head_ms: f64,
+    pub head_mode: String,
     pub jamesdsp: bool,
     pub hangloose: bool,
     pub microphone_deviation_correction: bool,
@@ -176,6 +177,7 @@ impl Default for ProcessingConfig {
             do_equalization: true,
             remove_silent_channels: false,
             head_ms: 1.0,
+            head_mode: "warn".into(),
             jamesdsp: false,
             hangloose: false,
             microphone_deviation_correction: false,
@@ -229,7 +231,7 @@ pub const FIELD_NAMES: [&str; 33] = [
 ];
 
 /// 3.x-only options, separate from the frozen 2.x dataclass surface.
-pub const EXTENSION_FIELD_NAMES: [&str; 46] = [
+pub const EXTENSION_FIELD_NAMES: [&str; 47] = [
     "room_range",
     "room_volume",
     "schroeder_freq",
@@ -255,6 +257,7 @@ pub const EXTENSION_FIELD_NAMES: [&str; 46] = [
     "sofa",
     "sofa_split_headphone_eq",
     "itd_mode",
+    "head_mode",
     "head_radius",
     "room_measurement_file",
     "room_measurement_map",
@@ -548,6 +551,9 @@ impl ProcessingConfig {
         }
         if !["none", "center", "all"].contains(&self.lfe_mode.as_str()) {
             return Err(invalid("lfe_mode", "must be none, center or all"));
+        }
+        if !["warn", "extend"].contains(&self.head_mode.as_str()) {
+            return Err(invalid("head_mode", "must be warn or extend"));
         }
         if !["off", "symmetric", "model"].contains(&self.itd_mode.as_str()) {
             return Err(invalid("itd_mode", "must be off, symmetric or model"));

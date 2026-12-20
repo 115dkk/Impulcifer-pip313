@@ -86,7 +86,7 @@ LAYOUT_SPEAKERS = {"stereo": ["FL", "FR"], "7.1": ["FL", "FR", "FC", "BL", "BR",
                    "7.1.4": ["FL", "FR", "FC", "BL", "BR", "SL", "SR", "TFL", "TFR", "TBL", "TBR"],
                    "22.2": [slot for _, slot in NHK_22_2 if not slot.startswith("LFE")]}
 ADVANCED_KEYS = {"fs", "target_level", "channel_balance", "bass_boost_gain", "bass_boost_fc", "bass_boost_q", "tilt",
-                 "decay", "head_ms", "itd_mode", "head_radius", "jamesdsp", "hangloose", "remove_silent_channels", "interactive_plots",
+                 "decay", "head_ms", "head_mode", "itd_mode", "head_radius", "jamesdsp", "hangloose", "remove_silent_channels", "interactive_plots",
                  "microphone_deviation_correction", "mic_deviation_strength", "mic_deviation_debug_plots",
                  "output_truehd_layouts", "layout_files"}
 
@@ -259,8 +259,13 @@ def mock_script(skin, theme, language, scenario):
           pairs: [{left: "FL", right: "FR", sum_us: -21, yaw_deg: -0.9},
             {left: "BL", right: "BR", sum_us: 2, yaw_deg: 4.4},
             {left: "SL", right: "SR", sum_us: 8, yaw_deg: null}]};
+        // Issue #338: a warning that the head crop cut the low end (the reporter's numbers).
+        const low_end = {mode: "warn", requested_head_ms: 1.0, effective_head_ms: 1.0, threshold_db: 0.5,
+          speakers: [{speaker: "FL", left: {db: -3.3, hz: 198.4}, right: {db: -2.9, hz: 198.4}},
+            {speaker: "FR", left: {db: -3.1, hz: 198.4}, right: {db: -3.7, hz: 198.4}}],
+          worst_db: 3.66, exceeded: true, suggested_head_ms: 20.0, residual_db: 3.66};
         return ok({job: {...job(status), error: status === "failed" ? window.galleryBrirError || null : null,
-          result: status === "succeeded" ? {output_path: directory, alignment} : null},
+          result: status === "succeeded" ? {output_path: directory, alignment, low_end} : null},
           events: [], next_seq: 1});
       }
       const result = {...meta, created_files: plan(lastRequest).planned_files.map(file => file.path)};
@@ -1032,7 +1037,7 @@ def fill_lfe_checks(browser):
     assert brir_request(page)["itd_mode"] == "symmetric"
     adv_switch(page, "time", False)
     request = brir_request(page)
-    assert "head_ms" not in request and "itd_mode" not in request and "head_radius" not in request, request
+    assert "head_ms" not in request and "head_mode" not in request and "itd_mode" not in request and "head_radius" not in request, request
     assert page.locator("#ba-head-radius").input_value() == "9"
     adv_switch(page, "time", True)
     page.locator("#adv-reset-time").click()
@@ -1110,6 +1115,18 @@ def itd_checks(browser):
     assert page.locator("#brir-alignment-rows tr").count() == 7
     assert page.locator("#brir-alignment .align-flag.warn").count() == 3
     assert "-13.5 dB" in page.locator("#brir-alignment-summary").inner_text()
+    # Issue #338: the low-end warning names the worst ear and the pre-response that fixes it.
+    page.locator("#brir-low-end:not([hidden])").wait_for()
+    assert page.locator("#brir-low-end-rows tr").count() == 2
+    assert page.locator("#brir-low-end .low-end-over").count() == 4
+    body = page.locator("#brir-low-end-body").inner_text()
+    assert "FR" in body and "-3.7" in body and "20.0" in body and "19.0" in body, body
+    page.locator("#ba-head-mode").select_option("extend")
+    assert brir_request(page)["head_mode"] == "extend"
+    page.locator("#adv-reset-time").click()
+    assert brir_request(page)["head_mode"] == "warn"
+    page.wait_for_function("state.jobId === null && !document.querySelector('#btn-generate-brir').disabled")
+    page.locator("#brir-low-end:not([hidden])").wait_for()
     page.evaluate("window.galleryBrirStatus = 'running'")
     page.locator("#btn-generate-brir").click()
     page.wait_for_function("state.jobId !== null && document.querySelector('#brir-alignment').hidden")
@@ -1120,6 +1137,7 @@ def itd_checks(browser):
         page.locator("#btn-generate-brir").click()
         page.wait_for_function("status => state.lastJob?.status === status && state.jobId === null", arg=status)
         assert page.locator("#brir-alignment").is_hidden()
+        assert page.locator("#brir-low-end").is_hidden()
 
     # Missing older fields become null; headphone measurements never replace
     # the session's speaker references, and a different folder sees none.

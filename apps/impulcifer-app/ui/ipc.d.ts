@@ -50,6 +50,15 @@ type ChannelOrder = "auto" | "standard" | "hdmi";
 type MissingSpeakers = "silent" | "neighbor";
 type LfeMode = "none" | "center" | "all";
 type ItdMode = "off" | "symmetric" | "model";
+/* Issue #338: what to do when the head crop removes low frequencies that arrive before the peak. */
+type HeadMode = "warn" | "extend";
+interface LowEndEar { db: number; hz: number }
+interface LowEndSpeaker { speaker: string; left: LowEndEar; right: LowEndEar }
+interface LowEndReport {
+  mode: HeadMode; requested_head_ms: number; effective_head_ms: number; threshold_db: number;
+  speakers: LowEndSpeaker[]; worst_db: number; exceeded: boolean;
+  suggested_head_ms: number | null; residual_db: number;
+}
 
 /** ADR 0014: the interaural alignment report of a BRIR job (docs/rust/ALIGNMENT.md).
     Microseconds are integers, dB and degrees have one decimal; null when not measurable. */
@@ -185,7 +194,7 @@ interface ProcessingRequest {
   missing_speakers?: MissingSpeakers; lfe_mode?: LfeMode;
   /** ADR 0019: brir.sofa, and with the split also brir-no-headphone-eq.sofa and headphone-eq.wav. */
   sofa?: boolean; sofa_split_headphone_eq?: boolean;
-  itd_mode?: ItdMode; head_radius?: number | null;
+  itd_mode?: ItdMode; head_radius?: number | null; head_mode?: HeadMode;
   confirm_warnings?: boolean;
 }
 type VbassMode = "auto" | "manual" | "legacy";
@@ -292,7 +301,7 @@ interface UpdateInfo {
 interface UpdateRequest { download_url: string | null; latest_version: string | null }
 interface UpdateResult { progress: number; status_key: string; status_default: string;
   title_key: string; title_default: string; message_key: string; message_default: string; requires_restart: boolean }
-interface JobResults { recording: RecordingResult; brir: { output_path: string; alignment?: AlignmentReport | null }; output_recovery: RecoveryResult; update: UpdateResult }
+interface JobResults { recording: RecordingResult; brir: { output_path: string; alignment?: AlignmentReport | null; low_end?: LowEndReport | null }; output_recovery: RecoveryResult; update: UpdateResult }
 type JobKind = keyof JobResults;
 type JobStatus = "running" | "cancel_requested" | "succeeded" | "failed" | "cancelled";
 type JobOf<K extends JobKind> = { job_id: string; kind: K; status: JobStatus; cancellable: boolean; result: JobResults[K] | null; error: IpcError | null };

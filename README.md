@@ -320,6 +320,7 @@ sweep 파일을 따로 준비하지 않아도 됩니다. 녹음 화면은 기본
 | `--plot` | 꺼짐 | 처리 그래프를 PNG로 모두 저장합니다. |
 | `--interactive_plots` | 꺼짐 | 대화형 HTML 그래프를 `interactive_plots/`에 저장합니다. |
 | `--c MS` | `1.0` | IR 앞부분을 자를 때 남길 여유 시간입니다. 단위는 ms입니다. |
+| `--head_mode warn\|extend` | `warn` | 머리를 자를 때 피크보다 먼저 도착한 저역이 잘리면 어떻게 할지입니다. `warn`은 변화가 0.5 dB를 넘을 때 경고만 하고, `extend`는 변화가 0.5 dB 안에 들 때까지 모든 스피커의 `--c`를 최대 50 ms까지 늘립니다. 늘린 만큼 재생 지연이 길어집니다. |
 | `--jamesdsp` | 꺼짐 | `FL`·`FR`로 만든 `jamesdsp.wav`를 추가로 저장합니다. |
 | `--remove_silent_channels` | 꺼짐 | 중간 무음 채널까지 뺍니다. 채널 위치가 바뀌므로 HeSuVi 등과 맞지 않을 수 있습니다. |
 | `--hangloose` | 꺼짐 | Hangloose Convolver용 스피커별 스테레오 IR 파일을 저장합니다. |

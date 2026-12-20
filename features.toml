@@ -27,6 +27,13 @@ tests = ["impulcifer-io::headphone_automatic_assignment_follows_rew_and_dirac_ru
 note = "ADR 0011: two measurements of a REW or Dirac Live file (left earcup at the left ear, right earcup at the right ear; map left=ID,right=ID) replace headphones.wav; both are cut to the shorter length and feed the existing compensation."
 
 [[feature]]
+id = "brir.head_low_end_check"
+kind = "stage"
+status = "implemented"
+tests = ["impulcifer-dsp::head_crop_detects_pre_peak_bass_but_not_a_causal_tail", "impulcifer-dsp::head_mode_uses_the_first_candidate_that_suits_both_ears_of_every_speaker", "impulcifer-dsp::head_extension_caps_without_shortening_a_longer_request", "impulcifer-dsp::crop_heads_preserves_the_original_shared_cut_and_hann_bytes", "impulcifer-dsp::extended_head_matches_an_explicit_crop_for_lfe_and_both_bass_engines", "impulcifer-service::brir_reports_head_loss_and_logs_only_when_exceeded"]
+note = "3.25.0: compare the head crop with the uncropped low-frequency response. Warn by default; optionally extend the shared pre-response up to 50 ms."
+
+[[feature]]
 id = "brir.test_signal_mismatch"
 kind = "stage"
 status = "implemented"
@@ -570,6 +577,12 @@ kind = "config"
 status = "implemented"
 tests = ["impulcifer-dsp::golden_optional_outputs_match_python", "impulcifer-service::output_variants_preserve_pcm32_tracks_names_and_write_order", "impulcifer-cli::golden_cli_parsing_matches_python"]
 note = "compact hrir/hesuvi/TrueHD/JamesDSP matrices and ICHL track names like 2.x"
+
+[[feature]]
+id = "config.head_mode"
+kind = "config"
+status = "implemented"
+tests = ["impulcifer-types::head_mode_defaults_and_validation", "impulcifer-cli::cli_head_mode_parses_and_validates"]
 
 [[feature]]
 id = "config.head_ms"
