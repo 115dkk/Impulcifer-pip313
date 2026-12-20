@@ -121,7 +121,11 @@ def test_progress_and_log_callbacks_receive_cli_keys(package, demo):
         ids.append(threading.get_ident())
 
     result = package.impulcifer_native.run(config(package, demo), progress=on_progress, log=logs.append)
-    assert set(result) == {"output_path", "alignment"}
+    assert set(result) == {"output_path", "alignment", "low_end"}
+    # ADR 0022: the head crop's low-end check rides every BRIR result; the demo stays under 0.5 dB.
+    low_end = result["low_end"]
+    assert low_end["mode"] == "warn" and low_end["exceeded"] is False
+    assert low_end["requested_head_ms"] == low_end["effective_head_ms"] == 1.0
     # ADR 0014: the ITD report rides every BRIR result; the default mode reads but does not write.
     alignment = result["alignment"]
     assert alignment["mode"] == "off" and alignment["head_radius_source"] in {"given", "estimated", "default"}
