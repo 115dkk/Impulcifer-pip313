@@ -66,6 +66,7 @@ fn outputs(compact: bool) -> (PipelineOutputs, SweepEstimator) {
     jd.normalize(Some(-0.1), None).unwrap();
     let output = PipelineOutputs {
         alignment: analyze(&hrir, None, 1.5),
+        low_end: None,
         applied_gain_db: 0.0,
         readme: readme_data(&hrir, 8000, 0.0),
         hrir_tracks: tracks(&HEXADECAGONAL_TRACK_ORDER),

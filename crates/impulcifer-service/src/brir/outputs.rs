@@ -11,7 +11,8 @@ impl BrirEvents for Silent {
 }
 use impulcifer_dsp::{
     estimator::SweepEstimator,
-    pipeline::{LayoutOutput, PipelineOutputs},
+    pipeline::PipelineOutputs,
+    stages::low_end::{LOOKBACK_MS, LowEndReport},
     stages::readme::{ReadmeData, ReverbKind},
 };
 use impulcifer_io::{
@@ -521,6 +522,54 @@ fn tuning2_readme(
     out
 }
 
+pub(super) fn low_end_summary_args(report: &LowEndReport) -> serde_json::Value {
+    let from = report.requested_head_ms;
+    if report.mode == "extend" {
+        let to = report.effective_head_ms;
+        json!({
+            "from_ms":format!("{from:.1}"),
+            "to_ms":format!("{to:.1}"),
+            "added_latency_ms":format!("{:.1}", to - from),
+            "residual_db":format!("{:.1}", report.residual_db),
+        })
+    } else {
+        let suggested = report.suggested_head_ms;
+        json!({
+            "suggested_ms":suggested.map_or_else(|| "50+".into(), |ms| format!("{ms:.1}")),
+            "added_latency_ms":format!("{:.1}", (suggested.unwrap_or(LOOKBACK_MS) - from).max(0.0)),
+        })
+    }
+}
+
+fn low_end_readme(report: &LowEndReport, catalog: &Catalog) -> String {
+    let mut out = format!(
+        "## {}\n\n",
+        catalog.translate("cli_readme_low_end_title", &json!({}))
+    );
+    for s in &report.speakers {
+        out.push_str(&catalog.translate(
+            "cli_readme_low_end_row",
+            &json!({
+                "speaker":s.speaker,
+                "left_db":format!("{:+.1}", s.left.db),
+                "left_hz":s.left.hz.round() as i64,
+                "right_db":format!("{:+.1}", s.right.db),
+                "right_hz":s.right.hz.round() as i64,
+            }),
+        ));
+        out.push('\n');
+    }
+    out.push('\n');
+    let key = if report.mode == "extend" {
+        "cli_readme_low_end_extended"
+    } else {
+        "cli_readme_low_end_warn"
+    };
+    out.push_str(&catalog.translate(key, &low_end_summary_args(report)));
+    out.push_str("\n\n");
+    out
+}
+
 fn alignment_readme(report: &impulcifer_dsp::itd::AlignmentReport, catalog: &Catalog) -> String {
     let integer = |value: Option<f64>| {
         value.map_or_else(|| "?".into(), |value| format!("{:.0}", value.round()))
@@ -574,17 +623,14 @@ fn alignment_readme(report: &impulcifer_dsp::itd::AlignmentReport, catalog: &Cat
 }
 
 pub fn render_readme(data: &ReadmeData, catalog: &Catalog, date: &str) -> String {
-    render_readme_with_layouts(data, None, catalog, date, &[], &[], None)
+    render_readme_with_layouts(data, None, catalog, date)
 }
 
 fn render_readme_with_layouts(
     data: &ReadmeData,
-    alignment: Option<&impulcifer_dsp::itd::AlignmentReport>,
+    outputs: Option<&PipelineOutputs>,
     catalog: &Catalog,
     date: &str,
-    layouts: &[LayoutOutput],
-    fixed_fills: &[(&str, &[(&'static str, String)])],
-    sofa: Option<&impulcifer_dsp::pipeline::SofaOutputs>,
 ) -> String {
     let t = |key: &str| catalog.translate(key, &json!({}));
     let mut out = format!(
@@ -675,8 +721,8 @@ fn render_readme_with_layouts(
         out.push_str(&tuning2_readme(report, catalog));
     }
     let has_tuning = data.tuning.is_some() || data.tuning2.is_some();
-    if has_tuning && let Some(alignment) = alignment {
-        out.push_str(&alignment_readme(alignment, catalog));
+    if has_tuning && let Some(outputs) = outputs {
+        out.push_str(&alignment_readme(&outputs.alignment, catalog));
     }
     if !data.reflections.is_empty() {
         out.push_str(&format!("## {}\n", t("cli_readme_reflection_title")));
@@ -697,6 +743,11 @@ fn render_readme_with_layouts(
         }
         out.push('\n');
     }
+    let Some(outputs) = outputs else { return out };
+    let fixed_fills = [
+        ("hrir.wav", &outputs.hrir_filled),
+        ("hesuvi.wav", &outputs.hesuvi_filled),
+    ];
     if fixed_fills.iter().any(|(_, filled)| !filled.is_empty()) {
         out.push_str("## hrir.wav and hesuvi.wav\n\n");
         for (file, filled) in fixed_fills {
@@ -710,10 +761,15 @@ fn render_readme_with_layouts(
             }
         }
     }
-    if !has_tuning && let Some(alignment) = alignment {
-        out.push_str(&alignment_readme(alignment, catalog));
+    if !has_tuning {
+        out.push_str(&alignment_readme(&outputs.alignment, catalog));
     }
-    if let Some(sofa) = sofa {
+    if let Some(report) = &outputs.low_end
+        && report.exceeded
+    {
+        out.push_str(&low_end_readme(report, catalog));
+    }
+    if let Some(sofa) = &outputs.sofa {
         out.push_str(&format!("## {}\n\n", t("cli_readme_sofa_title")));
         out.push_str(&t("cli_readme_sofa_note"));
         out.push_str("\n\n");
@@ -722,9 +778,9 @@ fn render_readme_with_layouts(
             out.push_str("\n\n");
         }
     }
-    if !layouts.is_empty() {
+    if !outputs.layouts.is_empty() {
         out.push_str(&format!("## {}\n\n", t("cli_readme_layouts_title")));
-        for output in layouts {
+        for output in &outputs.layouts {
             let layout = output.layout;
             out.push_str(&format!("### {} ({})\n\n", layout.file_name, layout.name));
             // The usual note says LFE tracks are silent; a filled LFE gets the
@@ -817,18 +873,7 @@ pub(crate) fn write_outputs_checked(
     let date = i18n.readme_date.clone().unwrap_or_else(local_date);
     let readme = dir.join("README.md");
     // Python open(..., "w") uses the host's native text-mode newline.
-    let content = render_readme_with_layouts(
-        &outputs.readme,
-        Some(&outputs.alignment),
-        i18n,
-        &date,
-        &outputs.layouts,
-        &[
-            ("hrir.wav", &outputs.hrir_filled),
-            ("hesuvi.wav", &outputs.hesuvi_filled),
-        ],
-        outputs.sofa.as_ref(),
-    );
+    let content = render_readme_with_layouts(&outputs.readme, Some(outputs), i18n, &date);
     let content = if cfg!(windows) {
         content.replace('\n', "\r\n")
     } else {

@@ -75,6 +75,8 @@ fn config_room_range_defaults_and_validation() {
         ("room_volume", json!("bad")),
         ("room_mode", json!("bad")),
         ("room_mode", json!(3)),
+        ("head_mode", json!("bogus")),
+        ("head_mode", json!(3)),
         ("vbass_mode", json!("bogus")),
         ("vbass_mode", json!(3)),
         ("room_tuning_delay", json!(1.9)),

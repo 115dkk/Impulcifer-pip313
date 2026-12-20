@@ -9,6 +9,7 @@ use impulcifer_dsp::{
         eqapo::EqApoLoader,
         headphone::headphone_compensation,
         lfe,
+        low_end::{self, HeadMode},
         room::{self, FrCombination, RoomCorrectionOptions, RoomFrs, RoomTerm},
     },
     virtual_bass::{VirtualBassMode, VirtualBassPlan},
@@ -315,7 +316,15 @@ pub fn load_inputs(
     if config.vbass && mode != VirtualBassMode::Legacy {
         let (hrir, lfe) = open_measurements(dir, estimator, config, events)?;
         let mut cropped = hrir.clone();
-        cropped.crop_heads(config.head_ms)?;
+        // Room correction needs the crossover before the pipeline starts.
+        // Use the same uncropped pair and decision as CropAndAlign. In warn
+        // mode the head is known without running the analysis twice.
+        let head_ms = if config.head_mode == "extend" {
+            low_end::assess(&hrir, config.head_ms, HeadMode::Extend)?.effective_head_ms
+        } else {
+            config.head_ms
+        };
+        cropped.crop_heads(head_ms)?;
         cropped.crop_tails(estimator)?;
         vbass_plan = Some(VirtualBassPlan::resolve(
             mode,

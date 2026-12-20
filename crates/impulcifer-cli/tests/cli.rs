@@ -573,6 +573,32 @@ fn cli_layout_files_option_parses_and_validates() {
 }
 
 #[test]
+fn cli_head_mode_parses_and_validates() {
+    let argv = args(&[
+        "impulcifer",
+        "--dir_path",
+        "measurements",
+        "--head_mode",
+        "extend",
+    ]);
+    let Parsed::Kwargs(kwargs) = parse(&argv).unwrap() else {
+        panic!()
+    };
+    assert_eq!(kwargs["head_mode"], "extend");
+    assert_eq!(config(&argv, kwargs).unwrap().head_mode, "extend");
+    let error = parse(&args(&[
+        "impulcifer",
+        "--dir_path",
+        "measurements",
+        "--head_mode",
+        "auto",
+    ]))
+    .unwrap_err();
+    assert_eq!(error.exit_code, 2);
+    assert!(error.message.contains("--head_mode"));
+}
+
+#[test]
 fn cli_itd_options_parse_and_validate() {
     let Parsed::Kwargs(kwargs) = parse(&args(&[
         "impulcifer",

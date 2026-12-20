@@ -15,6 +15,7 @@ use crate::{
         fill::fill_output,
         headphone::HeadphoneCompensation,
         lfe::{band_limit, place_onsets},
+        low_end::{self, HeadMode, LowEndReport},
         readme::{ReadmeData, readme_data},
         room::{RoomCorrection, RoomFrs},
     },
@@ -75,6 +76,9 @@ pub trait StageObserver {
     ) -> Result<(), DspError> {
         Ok(())
     }
+    fn on_low_end(&mut self, _report: &LowEndReport) -> Result<(), DspError> {
+        Ok(())
+    }
     fn on_alignment(
         &mut self,
         _report: &AlignmentReport,
@@ -131,6 +135,7 @@ pub struct PipelineOutputs {
     pub hrir: Hrir,
     pub lfe: Vec<SpeakerIrs>,
     pub alignment: AlignmentReport,
+    pub low_end: Option<LowEndReport>,
     pub applied_gain_db: f64,
     pub readme: ReadmeData,
     pub hrir_tracks: Vec<Vec<f64>>,
@@ -318,6 +323,7 @@ pub fn run_pipeline(
     let mut applied_gain_db = 0.0;
     let mut readme = None;
     let mut alignment = None;
+    let mut low_end = None;
     let mut tuning_report = None;
     let mut tuning2_report = None;
     let mut responses_tracks = Vec::new();
@@ -362,7 +368,12 @@ pub fn run_pipeline(
                 ))
             }
             StageKey::CropAndAlign => {
-                hrir.crop_heads(config.head_ms)?;
+                let mode = HeadMode::parse(&config.head_mode)
+                    .ok_or_else(|| DspError::InvalidArgument("invalid head_mode".into()))?;
+                let report = low_end::assess(&hrir, config.head_ms, mode)?;
+                observer.on_low_end(&report)?;
+                let head_ms = low_end.insert(report).effective_head_ms;
+                hrir.crop_heads(head_ms)?;
                 let mut report = itd::analyze(&hrir, config.head_radius, 1.5);
                 let mode = ItdMode::parse(&config.itd_mode)
                     .ok_or_else(|| DspError::InvalidArgument("invalid itd_mode".into()))?;
@@ -383,7 +394,7 @@ pub fn run_pipeline(
                     })?
                     .0
                     .peak_index(0, None, 0.12589);
-                place_onsets(&mut lfe, reference, config.head_ms);
+                place_onsets(&mut lfe, reference, head_ms);
                 let tail = hrir.crop_tails(&estimator)?;
                 lfe.crop_tails_to(&estimator, tail)?;
                 band_limit(&mut lfe);
@@ -405,6 +416,10 @@ pub fn run_pipeline(
                 }
             }
             StageKey::VirtualBass => {
+                let head_ms = low_end
+                    .as_ref()
+                    .expect("crop precedes virtual bass")
+                    .effective_head_ms;
                 let mode = VirtualBassMode::parse(&config.vbass_mode)
                     .ok_or_else(|| DspError::InvalidArgument("invalid vbass_mode".into()))?;
                 if mode == VirtualBassMode::Legacy {
@@ -412,7 +427,7 @@ pub fn run_pipeline(
                         &mut hrir,
                         &VirtualBassOptions {
                             crossover_freq: config.vbass_freq,
-                            head_ms: config.head_ms,
+                            head_ms,
                             hp_freq: config.vbass_hp,
                             invert_polarity: match config.vbass_polarity.as_str() {
                                 "normal" => Some(false),
@@ -434,7 +449,7 @@ pub fn run_pipeline(
                                     || DspError::InvalidArgument("invalid vbass_target".into()),
                                 )?,
                                 crossover,
-                                head_ms: config.head_ms,
+                                head_ms,
                                 hp_freq: config.vbass_hp,
                                 invert_polarity: config.vbass_polarity == "invert",
                                 room_gains: room
@@ -720,6 +735,7 @@ pub fn run_pipeline(
         hrir,
         lfe: lfe.speakers,
         alignment: alignment.expect("crop and align always runs"),
+        low_end,
         applied_gain_db,
         readme: readme.unwrap(),
         hrir_tracks,

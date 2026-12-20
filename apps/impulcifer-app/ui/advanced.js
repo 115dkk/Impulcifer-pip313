@@ -51,12 +51,16 @@ function addTimeArgs(args, p) {
     if (decayMs !== null && decayMs > 0) args.decay = decayMs / 1000;
   }
   args.head_ms = numOr(`${p}-head-ms`, brirDefault("head_ms", 1.0));
+  args.head_mode = /** @type {HeadMode} */ (val(`${p}-head-mode`) || "warn");
   args.itd_mode = /** @type {ItdMode} */ (val(`${p}-itd-mode`) || "off");
   args.head_radius = numOrNull(`${p}-head-radius`);
 }
 
 function applyTimeDefaults() {
   for (const p of advPrefixes()) {
+    const headMode = el(`${p}-head-mode`, HTMLSelectElement);
+    headMode.value = brirDefault("head_mode", "warn");
+    for (const option of headMode.options) option.defaultSelected = option.value === headMode.value;
     const mode = el(`${p}-itd-mode`, HTMLSelectElement);
     mode.value = brirDefault("itd_mode", "off");
     for (const option of mode.options) option.defaultSelected = option.value === mode.value;
@@ -101,6 +105,83 @@ function updateItdHint(p) {
   for (const node of $(`${p}-itd-mode-row`).querySelectorAll("[data-itd-mode]")) {
     if (node instanceof HTMLElement) node.hidden = node.dataset.itdMode !== mode;
   }
+}
+
+/* What the head crop took from the low end (issue #338): shown only when the
+   change passed the threshold, as a warning in warn mode and as the new
+   pre-response in extend mode. */
+/** @param {LowEndReport | null} report */
+function renderLowEnd(report) {
+  const block = $("brir-low-end");
+  if (!report || !report.exceeded || !Array.isArray(report.speakers)) {
+    block.hidden = true;
+    return;
+  }
+  /** @param {number} value */
+  const ms = (value) => value.toFixed(1);
+  /** @param {number | null} value */
+  const db = (value) => (typeof value === "number" && Number.isFinite(value) ? `${value > 0 ? "+" : ""}${value.toFixed(1)}` : "–");
+  const extended = report.mode === "extend" && report.effective_head_ms > report.requested_head_ms;
+  const title = $("brir-low-end-title");
+  title.replaceChildren();
+  const mark = document.createElement("span");
+  mark.className = extended ? "low-end-mark ok" : "low-end-mark warn";
+  mark.textContent = extended ? "✓" : "⚠";
+  mark.setAttribute("aria-hidden", "true");
+  title.append(mark, " ", extended
+    ? fmt(t("low_end_title_extended"), { from: ms(report.requested_head_ms), to: ms(report.effective_head_ms) })
+    : t("low_end_title_cut"));
+  /** @type {{ speaker: string, ear: "left" | "right", loss: LowEndEar } | null} */
+  let worst = null;
+  for (const speaker of report.speakers) {
+    for (const ear of /** @type {const} */ (["left", "right"])) {
+      const loss = speaker[ear];
+      if (!worst || Math.abs(loss.db ?? 0) > Math.abs(worst.loss.db ?? 0)) worst = { speaker: speaker.speaker, ear, loss };
+    }
+  }
+  const body = $("brir-low-end-body");
+  if (extended) {
+    body.textContent = fmt(t("low_end_body_extended"), {
+      residual: report.residual_db.toFixed(1),
+      latency: ms(report.effective_head_ms - report.requested_head_ms),
+    });
+  } else if (worst) {
+    const values = {
+      speaker: worst.speaker,
+      ear: t(worst.ear === "left" ? "value_itd_left" : "value_itd_right"),
+      hz: String(Math.round(worst.loss.hz)),
+      db: db(worst.loss.db),
+    };
+    body.textContent = report.suggested_head_ms === null || report.suggested_head_ms === undefined
+      ? fmt(t("low_end_body_cut_no_fit"), values)
+      : fmt(t("low_end_body_cut"), {
+          ...values,
+          suggested: ms(report.suggested_head_ms),
+          latency: ms(report.suggested_head_ms - report.requested_head_ms),
+        });
+  }
+  const rows = $("brir-low-end-rows");
+  rows.replaceChildren();
+  for (const speaker of report.speakers) {
+    const tr = document.createElement("tr");
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.textContent = speaker.speaker;
+    tr.append(name);
+    for (const ear of /** @type {const} */ (["left", "right"])) {
+      const td = document.createElement("td");
+      td.className = "num mono";
+      const loss = speaker[ear];
+      td.textContent = `${db(loss.db)} dB · ${Math.round(loss.hz)} Hz`;
+      if (Math.abs(loss.db ?? 0) > report.threshold_db) td.classList.add("low-end-over");
+      tr.append(td);
+    }
+    rows.append(tr);
+  }
+  $("brir-low-end-hint").textContent = extended
+    ? fmt(t("low_end_hint_latency"), { from: ms(report.requested_head_ms) })
+    : t("low_end_hint_band");
+  block.hidden = false;
 }
 
 /* ADR 0014: the alignment report of a finished BRIR job. A pure view: it
@@ -284,7 +365,7 @@ const ADV_TABS = ["tone", "time", "output", "correction"];
 /** @type {Record<string, string[]>} */
 const ADV_FIELDS = {
   tone: ["bass-gain", "bass-fc", "bass-q", "tilt", "target-level", "balance", "balance-db"],
-  time: ["head-ms", "itd-mode", "head-radius", "decay", "decay-per-channel", ...DECAY_CHANNELS.map((channel) => `decay-${channel}`)],
+  time: ["head-ms", "head-mode", "itd-mode", "head-radius", "decay", "decay-per-channel", ...DECAY_CHANNELS.map((channel) => `decay-${channel}`)],
   output: ["resample", "fs", "jamesdsp", "hangloose", "truehd", "remove-silent-channels", "layout-files",
     ...Array.from({ length: LAYOUT_FORCE_COUNT }, (_, index) => `layout-force-${index}`),
     "missing-speakers", "lfe-mode", "sofa", "sofa-split"],

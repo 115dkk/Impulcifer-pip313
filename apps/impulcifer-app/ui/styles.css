@@ -1700,6 +1700,15 @@ input[type="range"]:focus-visible::-moz-range-thumb {
 }
 .align-flag.warn { background: var(--warn); color: #ffffff; }
 .align-flag.ok { background: var(--bg-3); color: var(--fg-1); }
+/* Issue #338: the low end the head crop removed. The mark carries the state
+   next to the title; a cell over the threshold gets the warning colour and
+   keeps its number, so the state never rests on colour alone. */
+.low-end-report + .align-report { margin-top: 14px; }
+.low-end-mark { font-weight: 700; }
+.low-end-mark.warn { color: var(--warn); }
+.low-end-mark.ok { color: var(--ok); }
+.low-end-body { margin: 0 0 10px; line-height: 1.55; }
+.align-table td.low-end-over { color: var(--warn); font-weight: 700; }
 .align-table-wrap { overflow-x: auto; }
 .align-table {
   width: 100%;

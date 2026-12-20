@@ -476,7 +476,7 @@ impl ImpulciferService {
                             ctx,
                             &data,
                         )?;
-                        Ok(json!({"output_path":run.output_path,"alignment":run.alignment}))
+                        Ok(json!({"output_path":run.output_path,"alignment":run.alignment,"low_end":run.low_end}))
                     })
                     .map_err(|code| {
                         ipc::error(

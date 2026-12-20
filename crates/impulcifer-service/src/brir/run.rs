@@ -4,7 +4,7 @@ use super::{
     eq_select::EqChoices,
     estimator::open_with_events,
     inputs::load_inputs,
-    outputs::write_outputs_checked,
+    outputs::{low_end_summary_args, write_outputs_checked},
     sweep_grid::{recording_test_signal_mismatch, test_signal_mismatches},
 };
 use impulcifer_dsp::{
@@ -13,7 +13,7 @@ use impulcifer_dsp::{
     fr::FrequencyResponse,
     itd::{AlignmentReport, Correction},
     pipeline::{StageObserver, StageProgress, run_pipeline, total_steps},
-    stages::equalize::AppliedEqualization,
+    stages::{equalize::AppliedEqualization, low_end::LowEndReport},
     virtual_bass::{VirtualBassMode, VirtualBassPlan, VirtualBassReport},
 };
 use impulcifer_jobs::registry::{JobContext, JobFailure};
@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 pub struct BrirRun {
     pub output_path: PathBuf,
     pub alignment: Value,
+    pub low_end: Option<LowEndReport>,
 }
 
 fn one_decimal(value: f64) -> f64 {
@@ -531,6 +532,37 @@ impl StageObserver for Observer<'_, '_> {
         }
         Ok(())
     }
+    fn on_low_end(&mut self, report: &LowEndReport) -> Result<(), DspError> {
+        if !report.exceeded {
+            return Ok(());
+        }
+        let mut args = low_end_summary_args(report);
+        if report.mode == "extend" {
+            self.events.log("info", "cli_low_end_head_extended", args);
+        } else if let Some((speaker, ear, loss)) = report
+            .speakers
+            .iter()
+            .flat_map(|s| {
+                [
+                    (&s.speaker, "left", &s.left),
+                    (&s.speaker, "right", &s.right),
+                ]
+            })
+            .find(|(_, _, loss)| loss.db.abs() == report.worst_db)
+        {
+            args["speaker"] = json!(speaker);
+            args["hz"] = json!(loss.hz.round() as i64);
+            args["db"] = json!(format!("{:+.1}", loss.db));
+            // One key per ear: the catalogues name the ear in their own words.
+            let key = if ear == "left" {
+                "cli_low_end_cut_warning_left"
+            } else {
+                "cli_low_end_cut_warning_right"
+            };
+            self.events.log("warning", key, args);
+        }
+        Ok(())
+    }
     fn on_alignment(
         &mut self,
         report: &AlignmentReport,
@@ -932,6 +964,7 @@ pub(crate) fn run_with_choices(
         Ok(BrirRun {
             output_path: written.hesuvi,
             alignment: alignment_json(&outputs.alignment),
+            low_end: outputs.low_end,
         })
     })();
     // An observer cancellation is carried through a DSP error; retain the job contract.
