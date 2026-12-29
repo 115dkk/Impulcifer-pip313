@@ -269,7 +269,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match news {
-            JobNews::Ended(_) | JobNews::Withdrawn if self.closing => cx.quit(),
+            JobNews::Ended(_) if self.closing => cx.quit(),
+            // A recording withdrawn earlier may answer while the app waits for
+            // another job.
+            JobNews::Withdrawn(kind)
+                if self.closing && settles(*kind) && self.jobs.read(cx).running().is_none() =>
+            {
+                cx.quit();
+            }
             JobNews::Started(JobKind::Brir) => self.show_progress(window, cx),
             // The state of a recording is the last card of its page.
             JobNews::Playing | JobNews::Ended(JobKind::Recording) => {
@@ -448,10 +455,7 @@ impl Shell {
     }
 
     fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The answer to these comes quickly, and one that has begun must not be
-        // broken off. A recording may wait for a device list that hangs.
-        let asked = self.jobs.read(cx).asked();
-        let settles = matches!(asked, Some(JobKind::OutputRecovery | JobKind::Update));
+        let settles = self.jobs.read(cx).asked().is_some_and(settles);
         self.jobs.update(cx, |jobs, cx| jobs.cancel(window, cx));
         self.closing = settles || self.jobs.read(cx).running().is_some();
         if !self.closing {
@@ -465,6 +469,13 @@ impl Shell {
             window.remove_window();
         }
     }
+}
+
+/// Whether closing waits for the answer to a start of this kind. It comes quickly,
+/// and a job that has begun must not be broken off. A recording may wait for a
+/// device list that hangs, and can be broken off.
+fn settles(kind: JobKind) -> bool {
+    matches!(kind, JobKind::OutputRecovery | JobKind::Update)
 }
 
 /// The menu of the app where the system has one (macOS).

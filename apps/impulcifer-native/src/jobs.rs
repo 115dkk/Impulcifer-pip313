@@ -41,7 +41,7 @@ pub enum JobNews {
     Playing,
     Ended(JobKind),
     /// A start was withdrawn before a job began.
-    Withdrawn,
+    Withdrawn(JobKind),
 }
 
 /// A job that the service has been asked for and has not answered about yet.
@@ -117,6 +117,7 @@ impl Jobs {
     /// one that was withdrawn in time.
     fn answered(
         &mut self,
+        kind: JobKind,
         answer: Answer<JobView>,
         withdrawn: &CancelToken,
         window: &Window,
@@ -129,7 +130,6 @@ impl Jobs {
         }
         match answer {
             Ok(job) => {
-                let kind = job.kind;
                 self.follow(job, cx);
                 if withdrawn {
                     self.stop(window, cx);
@@ -139,7 +139,7 @@ impl Jobs {
                 Some(Ok(()))
             }
             Err(_) if withdrawn => {
-                cx.emit(JobNews::Withdrawn);
+                cx.emit(JobNews::Withdrawn(kind));
                 None
             }
             Err(error) => Some(Err(error)),
@@ -495,7 +495,7 @@ pub fn start<V: 'static>(
         cx.spawn_in(window, async move |jobs, cx| {
             let answer = answer.await;
             let heard = jobs.update_in(cx, |jobs, window, cx| {
-                jobs.answered(answer, &withdrawn, window, cx)
+                jobs.answered(kind, answer, &withdrawn, window, cx)
             });
             if let Ok(Some(heard)) = heard {
                 let _ = view.update_in(cx, |view, window, cx| {
