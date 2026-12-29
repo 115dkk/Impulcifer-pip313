@@ -13,4 +13,6 @@
 | `unicode-linebreak` | `unicode-linebreak` 0.1.5 | Apache-2.0 | 한국어 줄바꿈 (GPUI Kit이 쓰는 쪽) |
 | `zed-xim-parser` | `zed-xim-parser` 0.3.0 | MIT | fcitx5의 오류 코드를 만나도 입력기 연결 유지 |
 
-여기서 직접 고치지 않는다. 고칠 것이 있으면 Coy에서 고친 뒤 다시 복사하고 위의 커밋을 바꾼다. 새 GPUI로 올릴 때도 Coy와 같은 버전으로 함께 올린다.
+`gpui`의 Windows 매니페스트(`resources/windows/gpui.manifest.xml`)에서는 `SegmentHeap`을 뺐다. 이 매니페스트가 앱의 유일한 매니페스트이고, 같은 실행 파일로 도는 타우리 화면의 메모리 할당 방식까지 바꾸기 때문이다. Coy에는 없는 이 저장소만의 차이다.
+
+그 밖에는 여기서 직접 고치지 않는다. 고칠 것이 있으면 Coy에서 고친 뒤 다시 복사하고 위의 커밋을 바꾼다. 새 GPUI로 올릴 때도 Coy와 같은 버전으로 함께 올린다.
