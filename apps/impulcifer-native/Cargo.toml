@@ -1,0 +1,18 @@
+[package]
+name = "impulcifer-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# The native screen (ADR 0023). A library: impulcifer-app links it on the
+# desktop and starts either this or the Tauri shell. Never on Android.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+impulcifer-types = { path = "../../crates/impulcifer-types" }
+impulcifer-jobs = { path = "../../crates/impulcifer-jobs" }
+impulcifer-service = { path = "../../crates/impulcifer-service", features = ["native-audio"] }
+# Pre-1.0: pinned exactly, and moved to a new release together with Coy.
+gpui-kit = "=1.0.0"

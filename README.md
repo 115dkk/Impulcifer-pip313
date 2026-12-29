@@ -18,7 +18,7 @@ PyPI 패키지 `impulcifer-py313`도 3.x로 계속 올라갑니다. 3.x 패키�
 | 앱 | Android 11 이상 (arm64) | 녹음 기능은 없고, 처리와 출력 복원을 합니다. 측정 폴더를 읽고 결과를 저장하려면 '모든 파일 접근'을 허용해야 합니다. |
 | PyPI 패키지 | Python 3.9 이상 | Windows x64, macOS(Apple Silicon), Linux x86_64(glibc 2.28 이상)에서는 미리 빌드한 휠을 받습니다. |
 
-PyPI 휠이 없는 플랫폼(Intel Mac, Linux ARM 등)에서는 pip가 소스 배포본을 받아 직접 빌드하므로 Rust 1.99 이상이 있어야 합니다([rustup](https://rustup.rs)으로 설치). Rust가 아예 없으면 빌드 도구(maturin)가 임시로 설치해 씁니다.
+PyPI 휠이 없는 플랫폼(Intel Mac, Linux ARM 등)에서는 pip가 소스 배포본을 받아 직접 빌드하므로 Rust 1.100 이상이 있어야 합니다([rustup](https://rustup.rs)으로 설치). Rust가 아예 없으면 빌드 도구(maturin)가 임시로 설치해 씁니다.
 
 ## 설치
 
@@ -405,7 +405,7 @@ impulcifer --dir_path "measurements" --decay "FL:500,FC:100,FR:500"
 
 ## 소스에서 빌드하고 테스트하기
 
-3.x는 저장소 루트의 Cargo 워크스페이스(`crates/`, `apps/impulcifer-app`)이고, Rust 1.99.0(`rust-toolchain.toml` 고정), edition 2024, Cargo resolver 3을 사용합니다. 구조는 [docs/rust/ARCHITECTURE.md](docs/rust/ARCHITECTURE.md)에 있습니다.
+3.x는 저장소 루트의 Cargo 워크스페이스(`crates/`, `apps/impulcifer-app`)이고, Rust 1.100.0(`rust-toolchain.toml` 고정), edition 2024, Cargo resolver 3을 사용합니다. 구조는 [docs/rust/ARCHITECTURE.md](docs/rust/ARCHITECTURE.md)에 있습니다.
 
 ```bash
 cargo test --workspace                                    # 전체 테스트

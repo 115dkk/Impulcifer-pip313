@@ -13,7 +13,7 @@
 
 ## 2. 워크스페이스
 
-Rust 최소 버전은 1.99이며 개발·CI·릴리스는 1.99.0으로 고정합니다. 모든
+Rust 최소 버전은 1.100이며 개발·CI·릴리스는 1.100.0으로 고정합니다. 모든
 크레이트가 루트의 edition 2024와 `rust-version`을 상속합니다. 가상
 워크스페이스는 resolver 3을 명시해 의존성 해석에 Rust 버전을 반영하고,
 `Cargo.lock`으로 검증한 의존성 버전을 유지합니다. 정책 게이트가 툴체인과
@@ -28,7 +28,7 @@ Rust 1.99의 소유권 기반 UTF-8 변환을, 룸 파일명 검사에는 1.98�
 
 ```text
 Cargo.toml                      워크스페이스 루트 (lints, 공용 의존성 버전)
-rust-toolchain.toml             1.99.0 고정 (edition 2024, resolver 3)
+rust-toolchain.toml             1.100.0 고정 (edition 2024, resolver 3)
 features.toml                   기능 등록부 (게이트의 입력)
 crates/
   impulcifer-types/             설정·상수·IPC 봉투·잡 모델·오디오 트레이트. 의존성 없음(serde만)
