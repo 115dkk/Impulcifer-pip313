@@ -1,4 +1,4 @@
-//! What the app can do, in Rust types (ADR 0023). A native screen calls this
+//! What the app can do, in Rust types (ADR 0024). A native screen calls this
 //! directly; the pywebview surface ([`ImpulciferService::call`]) decodes JSON
 //! and ends in the same functions. Every rule a request has to pass is applied
 //! here, whoever calls.
@@ -419,8 +419,7 @@ impl Operations {
 
     /// *May take long:* checks the measurement folder and the EQ files.
     pub fn start_brir(&self, request: BrirRequest) -> Result<JobView, ServiceError> {
-        self.launch_brir(brir::validation::validate(request)?)
-            .map(Into::into)
+        self.launch_brir(request.checked()?).map(Into::into)
     }
 
     /// `request` has passed the rules.

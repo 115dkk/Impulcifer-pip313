@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use gpui_kit::component::{Theme, ThemeColor, ThemeMode};
 use gpui_kit::{
-    App, Font, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, Pixels, Rgba,
+    App, Font, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, Pixels, Rgba, SharedString,
     WindowAppearance, px, rgb, rgba,
 };
 
@@ -33,9 +33,7 @@ pub const TEXT_PAGE: Pixels = px(20.0);
 /// with 14 px text and a small one 24 px, the steps of Coy's scale.
 const REM: Pixels = px(16.0);
 
-/// Pretendard's Regular is thin for Korean on a screen, so every weight is one
-/// step up, as in Coy.
-pub const PLAIN: FontWeight = FontWeight::MEDIUM;
+/// Labels and titles stand out from plain text ([`plain_font`]).
 pub const LABEL: FontWeight = FontWeight::SEMIBOLD;
 pub const TITLE: FontWeight = FontWeight::BOLD;
 
@@ -282,15 +280,19 @@ pub fn load_fonts(cx: &App) {
     }
 }
 
-/// The fonts for characters that the built-in ones lack.
-struct Fallbacks(FontFallbacks);
+/// What the language of the screen is written in.
+struct Reading {
+    family: SharedString,
+    plain: FontWeight,
+    /// For characters that the family and the font of figures lack.
+    rest: FontFallbacks,
+}
 
-impl Global for Fallbacks {}
+impl Global for Reading {}
 
-/// Pretendard has no Chinese characters, and its Japanese cut would add 12 MB to
-/// the program. Both take the system's fonts, as in the Tauri screen, named so
-/// that each script gets its own forms of the shared characters.
-fn missing_characters(language: &str) -> &'static [&'static str] {
+/// The system's fonts for the Chinese characters of a language, each with that
+/// language's forms of the shared ones.
+fn system_fonts(language: &str) -> &'static [&'static str] {
     match language {
         "zh_CN" => &["Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"],
         "zh_TW" => &["Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC"],
@@ -299,10 +301,37 @@ fn missing_characters(language: &str) -> &'static [&'static str] {
     }
 }
 
+/// Japanese and Chinese are written in the system's font altogether. Pretendard
+/// has kana and the punctuation but no Chinese characters, whose cut would add 12
+/// MB to the program: beside it, one word would mix two fonts and two weights.
+fn reading(language: &str, cx: &App) -> Reading {
+    let system = system_fonts(language);
+    let installed = || {
+        let names = cx.text_system().all_font_names();
+        let known = |font: &&&str| names.iter().any(|name| name == **font);
+        system.iter().find(known).copied()
+    };
+    let own = ["ja", "zh_CN", "zh_TW"]
+        .contains(&language)
+        .then(installed)
+        .flatten();
+    Reading {
+        family: SharedString::new_static(own.unwrap_or(UI_FONT)),
+        // Pretendard's Regular is thin for Korean on a screen, so it is one step
+        // up, as in Coy. The system's fonts have no Medium on Windows.
+        plain: match own {
+            Some(_) => FontWeight::NORMAL,
+            None => FontWeight::MEDIUM,
+        },
+        rest: FontFallbacks::from_fonts(system.iter().map(|&font| font.to_owned()).collect()),
+    }
+}
+
 /// Applies the colours and the font of a language to the whole app.
 pub fn apply(dark: bool, language: &str, cx: &mut App) {
-    let rest = missing_characters(language).iter().map(|&f| f.to_owned());
-    cx.set_global(Fallbacks(FontFallbacks::from_fonts(rest.collect())));
+    let reading = reading(language, cx);
+    let family = reading.family.clone();
+    cx.set_global(reading);
     let colors = if dark {
         Colors::dark()
     } else {
@@ -321,7 +350,7 @@ pub fn apply(dark: bool, language: &str, cx: &mut App) {
     Theme::update(cx, |theme| {
         lay_on_kit(&colors, &mut theme.colors);
         theme.font_size = REM;
-        theme.font_family = UI_FONT.into();
+        theme.font_family = family;
         theme.mono_font_family = CODE_FONT.into();
         theme.mono_font_size = TEXT_META;
         theme.radius = RADIUS;
@@ -337,12 +366,13 @@ pub fn apply(dark: bool, language: &str, cx: &mut App) {
 }
 
 /// The font of everything that is read.
-pub fn ui_font(weight: FontWeight, cx: &App) -> Font {
+pub fn plain_font(cx: &App) -> Font {
+    let reading = cx.global::<Reading>();
     Font {
-        weight,
+        weight: reading.plain,
         features: as_written(),
-        fallbacks: Some(cx.global::<Fallbacks>().0.clone()),
-        ..gpui_kit::font(UI_FONT)
+        fallbacks: Some(reading.rest.clone()),
+        ..gpui_kit::font(reading.family.clone())
     }
 }
 
@@ -351,7 +381,7 @@ pub fn code_font(cx: &App) -> Font {
     Font {
         weight: FontWeight::NORMAL,
         features: as_written(),
-        fallbacks: Some(cx.global::<Fallbacks>().0.clone()),
+        fallbacks: Some(cx.global::<Reading>().rest.clone()),
         ..gpui_kit::font(CODE_FONT)
     }
 }

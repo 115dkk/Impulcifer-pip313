@@ -2,7 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg(not(target_os = "android"))]
 
-//! The native screen on GPUI (ADR 0023). `desk` is the only way to the service
+//! The native screen on GPUI (ADR 0024). `desk` is the only way to the service
 //! and works beside the thread that draws; `shell` holds the pages, and `skins`
 //! arranges what they are made of.
 
@@ -11,6 +11,7 @@ mod data_dir;
 mod desk;
 mod form;
 mod jobs;
+mod measured;
 mod options;
 mod pages;
 mod problem;
@@ -177,7 +178,7 @@ impl Render for WindowText {
 
 impl RootPlugin for WindowText {
     fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, cx: &mut App) {
-        let font = theme::ui_font(theme::PLAIN, cx);
+        let font = theme::plain_font(cx);
         let text = &mut surface.style().text;
         text.font_weight = Some(font.weight);
         text.font_features = Some(font.features);

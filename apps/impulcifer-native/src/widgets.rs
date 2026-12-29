@@ -40,7 +40,7 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn label_text(label: SharedString) -> Div {
+pub fn label_text(label: SharedString) -> Div {
     div()
         .text_size(theme::TEXT_UI)
         .line_height(px(20.0))
@@ -102,6 +102,43 @@ pub fn wide_row(
                 .child(control)
                 .children(help.map(|help| muted(help, cx))),
         )
+        .into_any_element()
+}
+
+/// [`wide_row`] with what was found out about the value below it.
+pub fn found_row(
+    label: SharedString,
+    help: Option<SharedString>,
+    control: impl IntoElement,
+    below: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let help = help.map(|help| muted(help, cx));
+    let control = v_flex()
+        .w_full()
+        .gap(theme::SPACE_2)
+        .child(v_flex().gap(theme::SPACE_1).child(control).children(help))
+        .children(below);
+    wide_row(label, None, control, cx)
+}
+
+/// A finished row with what was found out about its value below it.
+pub fn with_findings(row: AnyElement, below: Vec<AnyElement>) -> AnyElement {
+    if below.is_empty() {
+        return row;
+    }
+    v_flex()
+        .w_full()
+        .gap(theme::SPACE_2)
+        .child(row)
+        .children(below)
+        .into_any_element()
+}
+
+/// A plain sentence about what stands in the field above.
+pub fn finding(text: SharedString, cx: &App) -> AnyElement {
+    muted(text, cx)
+        .text_color(Colors::get(cx).text)
         .into_any_element()
 }
 
@@ -167,6 +204,8 @@ pub enum Pick {
     Wav,
     /// Curves: CSV and text.
     Curve,
+    /// Files of REW and Dirac Live.
+    Measurement,
 }
 
 impl Pick {
@@ -176,6 +215,7 @@ impl Pick {
             Self::Audio => ("file_kind_audio", &["wav", "mlp", "thd", "truehd"]),
             Self::Wav => ("file_kind_wav", &["wav"]),
             Self::Curve => ("file_kind_curve", &["csv", "txt"]),
+            Self::Measurement => ("file_kind_measurement", &["mdat", "liveproject"]),
         };
         let kind = |name: &str, extensions: &[&'static str]| PathPromptKind {
             name: t(cx, name),
@@ -226,21 +266,27 @@ pub fn pick(
 
 /// A path that is typed or picked.
 pub fn path_field(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: SharedString,
     state: &Entity<InputState>,
     what: Pick,
     cx: &App,
 ) -> Div {
+    let id = id.into();
     let target = state.clone();
     let browse = t(cx, "button_browse");
     let named = format!("{label}: {browse}");
     h_flex()
         .w_full()
         .gap(theme::SPACE_2)
-        .child(div().flex_1().min_w_0().child(field(id, label, state)))
         .child(
-            button((ElementId::from("browse"), id), browse)
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(field(id.clone(), label, state)),
+        )
+        .child(
+            button((id.clone(), "browse"), browse)
                 .accessibility_label(named)
                 .on_click(move |_, window, cx| {
                     let target = target.clone();
@@ -367,6 +413,6 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// A button that only has a mark; `name` is what it is called.
-pub fn icon_button(id: &'static str, icon: IconName, name: SharedString) -> Button {
+pub fn icon_button(id: impl Into<ElementId>, icon: IconName, name: SharedString) -> Button {
     Button::new(id).ghost().small().icon(icon).tooltip(name)
 }

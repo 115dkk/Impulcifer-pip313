@@ -38,7 +38,7 @@ choice!(Theme { Dark = "dark", Light = "light", System = "system" });
 choice!(Skin { Stable = "stable", Studio = "studio" });
 choice!(
     /// The screen the app starts with. `Ctk` is what 2.x saved for a screen 3.x
-    /// does not have; the app treats it as `Webview` (ADR 0023).
+    /// does not have; the app treats it as `Webview` (ADR 0024).
     Frontend { Webview = "webview", Ctk = "ctk", Native = "native" }
 );
 

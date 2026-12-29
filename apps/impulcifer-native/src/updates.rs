@@ -1,5 +1,5 @@
 //! A newer version: finding out, telling, and on Windows installing it. On macOS
-//! and Linux the page of the release opens instead (ADR 0023).
+//! and Linux the page of the release opens instead (ADR 0024).
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogFooter;

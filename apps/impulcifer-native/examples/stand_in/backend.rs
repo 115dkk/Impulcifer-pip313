@@ -1,7 +1,7 @@
 #![allow(clippy::disallowed_methods, reason = "it never runs beside a window")]
 
 //! Audio devices that exist nowhere: what is played comes back as if two ears had
-//! heard it, in its own time or faster. For the recording page without a
+//! heard it from 30° left and right, in its own time or faster. For the recording page without a
 //! loudspeaker, by hand (`main.rs`) and in the tests of the crate.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,6 +62,10 @@ fn endpoint(name: &str, inputs: u16, outputs: u16, default: bool) -> Endpoint {
 impl AudioBackend for StandIn {
     fn name(&self) -> &'static str {
         "stand-in"
+    }
+
+    fn selectable_share_modes(&self) -> &'static [ShareMode] {
+        &[ShareMode::Exclusive, ShareMode::SharedAutoConvert]
     }
 
     fn enumerate(&self) -> Result<Vec<Endpoint>, AudioError> {
@@ -184,18 +188,22 @@ impl InputSession for Input {
         let frames = (dst.len() / self.channels).min(past.saturating_sub(self.heard));
         for (at, frame) in dst.chunks_exact_mut(self.channels).take(frames).enumerate() {
             let at = self.heard + at;
-            let played = playing.as_ref().and_then(|playing| {
-                let start = at.checked_sub(480)? * playing.channels;
-                playing.samples.get(start..start + playing.channels)
-            });
             // Uneven, so that the recording is not digital silence between sweeps.
             let hiss = ((at * 7919) % 101) as f32 / 101.0 * 1e-4;
             for (ear, sample) in frame.iter_mut().enumerate() {
-                let direct = |(channel, sample): (usize, &f32)| {
-                    sample * if channel % 2 == ear % 2 { 0.5 } else { 0.25 }
-                };
-                let sound: f32 =
-                    played.map_or(0.0, |played| played.iter().enumerate().map(direct).sum());
+                let sound = playing.as_ref().map_or(0.0, |playing| {
+                    let heard = |channel: usize| {
+                        // The far ear hears it a quarter of a millisecond later.
+                        let (gain, late) = match channel % 2 == ear % 2 {
+                            true => (0.5, 480),
+                            false => (0.25, 480 + 12),
+                        };
+                        let frame = at.checked_sub(late)?;
+                        let played = playing.samples.get(frame * playing.channels + channel)?;
+                        Some(gain * played)
+                    };
+                    (0..playing.channels).filter_map(heard).sum::<f32>()
+                });
                 *sample = sound + hiss;
             }
         }

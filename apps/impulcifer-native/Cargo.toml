@@ -8,7 +8,7 @@ license.workspace = true
 [lints]
 workspace = true
 
-# The native screen (ADR 0023). A library: impulcifer-app links it on the
+# The native screen (ADR 0024). A library: impulcifer-app links it on the
 # desktop and starts either this or the Tauri shell. Never on Android.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 impulcifer-audio-io = { path = "../../crates/impulcifer-audio-io", features = ["native"] }

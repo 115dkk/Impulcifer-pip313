@@ -26,6 +26,7 @@ use crate::options;
 use crate::pages::Page;
 use crate::shell::Shell;
 
+mod requests;
 #[path = "../examples/stand_in/backend.rs"]
 mod stand_in;
 use stand_in::StandIn;
@@ -172,8 +173,7 @@ impl<'a> Screen<'a> {
 async fn a_recording_and_every_input_outlive_skin_theme_and_language(cx: &mut TestAppContext) {
     let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
     screen.go(Page::Processing);
-    let measurement = screen.read(|shell, cx| shell.processing().read(cx).folder().clone());
-    screen.type_into(&measurement, "D:/measurement");
+    screen.put(&[("dir_path", "D:/measurement")]);
     screen.click("do_room_correction");
     let request = |shell: &Shell, cx: &App| {
         let page = shell.processing().read(cx);
@@ -335,8 +335,7 @@ async fn an_untouched_brir_page_writes_the_files_of_the_cli(cx: &mut TestAppCont
     let language = saved_language(&default_path());
     let mut screen = Screen::open(StandIn::new(1.0), &language, cx).await;
     screen.go(Page::Processing);
-    let folder = screen.read(|shell, cx| shell.processing().read(cx).folder().clone());
-    screen.type_into(&folder, here.path().to_str().unwrap());
+    screen.put(&[("dir_path", here.path().to_str().unwrap())]);
     screen.click("generate-brir");
     screen.wait_for_job(JobStatus::Succeeded);
     let lines = screen.read(|shell, cx| shell.job(cx).unwrap().lines.len());
@@ -372,7 +371,7 @@ async fn the_target_of_a_recording_follows_the_folder_that_was_picked(cx: &mut T
     );
     screen.type_into(&field, first.to_str().unwrap());
     screen.with(|_, window, cx| {
-        window.click((ElementId::from("browse"), "record-folder"), cx);
+        window.click((ElementId::from("record-folder"), "browse"), cx);
     });
     screen
         .cx
@@ -394,17 +393,20 @@ async fn the_target_of_a_recording_follows_the_folder_that_was_picked(cx: &mut T
 /// A key that is missing would stand on the screen as it is.
 #[test]
 fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
-    // A name in a call of `text` is one of the service's.
-    let shape = regex::Regex::new(r#"(\btext\()?"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)""#).unwrap();
+    // A name in one of these calls is one of the service's.
+    let shape = r#"(\b(?:text|seconds|get)\()?"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)""#;
+    let shape = regex::Regex::new(shape).unwrap();
     let placeholder = regex::Regex::new(r"\{([a-z_]+)\}").unwrap();
     let mut named = BTreeSet::new();
     let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
-            if path.is_dir() {
+            if path.ends_with("tests") || path.ends_with("tests.rs") {
+                continue;
+            } else if path.is_dir() {
                 folders.push(path);
-            } else if !path.ends_with("tests.rs") {
+            } else {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let found = shape.captures_iter(&source);
                 let found = found.filter(|found| found.get(1).is_none());
@@ -414,14 +416,16 @@ fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
     }
     let english = catalog("en").strings;
     // The other names in the code: options of the job and gaps in a text.
-    let parts = options::CARDS.iter().flat_map(|card| card.parts);
-    let ids: BTreeSet<&str> = parts
-        .flat_map(|part| {
-            options::options_of(part)
-                .map(|option| option.id)
-                .chain([part.id])
+    let ids: BTreeSet<&str> = options::blocks()
+        .flat_map(|block| {
+            let switch = block.switch.iter().map(|switch| switch.id);
+            let folds = block.folds.iter().map(|fold| fold.id);
+            let options = block.options().map(|option| option.id);
+            switch.chain(folds).chain(options)
         })
         .chain(options::CARDS.iter().map(|card| card.id))
+        // Kinds of an error of the service.
+        .chain(["share_mode_refused", "share_mode_unavailable"])
         .collect();
     let gaps: BTreeSet<String> = english
         .values()

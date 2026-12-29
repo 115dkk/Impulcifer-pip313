@@ -1,4 +1,4 @@
-//! The screens' one way to the service (ADR 0023, item 5). Every request works
+//! The screens' one way to the service (ADR 0024, item 5). Every request works
 //! on the background executor, a panic there comes back as an error, and an
 //! answer that a newer request has overtaken never arrives.
 
@@ -17,19 +17,26 @@ use serde_json::{Map, Value, json};
 use crate::strings::Words;
 
 pub use impulcifer_service::operations::{
-    AudioDevice, AudioDevices, Bootstrap, BrirRequest, Confirmation, DetectedSweep, EqChoice,
-    Frontend, JobEventData, JobResult, JobUpdate, JobView, LogLevel, LogLine, Mode, Preferences,
-    ProjectLink, RecorderProgressEvent, RecordingOptions, RecordingResult, RecordingSource,
-    RecoveryOptions, RecoveryPlan, RecoveryResult, ServiceError, ServiceErrorCode, Severity, Skin,
-    SweepSpec, SystemInfo, Theme as ThemeChoice, UpdateInfo, UpdateRequest,
+    AudioDevice, AudioDevices, Bootstrap, BrirRequest, ChannelOrder, CheckResult, Confirmation,
+    DetectedSweep, EarSide, EqChannels, EqChoice, EqChoices, EqCurves, EqFeed, EqFormat,
+    EqInspection, EqSlot, EqSlotReport, EqSource, ExternalFormat, Frontend, JobEventData,
+    JobResult, JobUpdate, JobView, LogLevel, LogLine, MeasuredResponse, Measurement,
+    MeasurementFile, Mode, Preferences, ProjectLink, Purpose, RecorderProgressEvent,
+    RecordingInspection, RecordingOptions, RecordingResult, RecordingSource, RecoveryOptions,
+    RecoveryPlan, RecoveryResult, ReferenceMeasurement, ServiceError, ServiceErrorCode, Severity,
+    Skin, SweepLayout, SweepLocations, SweepSpec, SystemInfo, TestSignalCheck, TestSignalVerdict,
+    Theme as ThemeChoice, UpdateInfo, UpdateRequest,
 };
 pub use impulcifer_service::settings::LANGUAGES;
 pub use impulcifer_service::update::install_kind::InstallKind;
+pub use impulcifer_types::audio::{ShareMode, SharePreference};
 pub use impulcifer_types::config::{DecaySpec, ProcessingConfig};
 /// The speakers of the common layouts, which a decay of their own is offered for.
 pub use impulcifer_types::constants::SPEAKER_NAMES_2X as DECAY_SPEAKERS;
+pub use impulcifer_types::guided::GuidedTake;
 pub use impulcifer_types::ipc::ErrorCode;
 pub use impulcifer_types::job::{JobKind, JobStatus};
+pub use impulcifer_types::layouts::{IMMERSIVE_LAYOUTS, SLOTS};
 
 pub type Answer<T> = Result<T, ServiceError>;
 
@@ -218,6 +225,43 @@ impl Desk {
         self.ask(cx, move |operations| operations.detect_sweep(&dir))
     }
 
+    /// Reads a REW or Dirac Live file and assigns its responses by their names.
+    pub fn inspect_measurement_file(
+        &self,
+        path: String,
+        purpose: Purpose,
+        cx: &App,
+    ) -> Request<MeasurementFile> {
+        self.ask(cx, move |operations| {
+            operations.inspect_measurement_file(&path, "", purpose)
+        })
+    }
+
+    pub fn inspect_brir_recording(
+        &self,
+        request: RecordingInspection,
+        cx: &App,
+    ) -> Request<SweepLocations> {
+        self.ask(cx, move |operations| {
+            operations.inspect_brir_recording(&request)
+        })
+    }
+
+    pub fn inspect_eq(&self, dir: String, eq: EqChoices, cx: &App) -> Request<EqInspection> {
+        self.ask(cx, move |operations| operations.inspect_eq(&dir, eq))
+    }
+
+    pub fn check_test_signal(
+        &self,
+        dir: String,
+        check: TestSignalCheck,
+        cx: &App,
+    ) -> Request<TestSignalVerdict> {
+        self.ask(cx, move |operations| {
+            operations.check_test_signal(&dir, &check)
+        })
+    }
+
     // ---- Output recovery
 
     pub fn plan_recovery(
@@ -404,6 +448,69 @@ impl Latest {
     }
 }
 
+/// A question about what stands on the page, asked again when that changes. The
+/// answer always belongs to the question of now: while a new one is under way
+/// there is none.
+pub struct Check<Q, A> {
+    asked: Option<Q>,
+    waiting: Latest,
+    pub answer: Option<Answer<A>>,
+}
+
+impl<Q, A> Default for Check<Q, A> {
+    fn default() -> Self {
+        Self {
+            asked: None,
+            waiting: Latest::default(),
+            answer: None,
+        }
+    }
+}
+
+impl<Q: Clone + PartialEq + 'static, A: 'static> Check<Q, A> {
+    /// Returns whether the question is another one than before. `None` asks
+    /// nothing. `mine` finds this check in the view when the answer comes.
+    pub fn follow<V: 'static>(
+        &mut self,
+        question: Option<Q>,
+        window: &Window,
+        cx: &mut Context<V>,
+        ask: impl FnOnce(&V, Q, &App) -> Request<A> + 'static,
+        mine: impl FnOnce(&mut V) -> &mut Self + 'static,
+    ) -> bool {
+        if self.asked == question {
+            return false;
+        }
+        self.asked = question.clone();
+        self.answer = None;
+        let Some(question) = question else {
+            self.waiting.give_up();
+            return true;
+        };
+        self.waiting.ask_soon(
+            window,
+            cx,
+            move |view, cx| Some(ask(view, question, cx)),
+            move |view, answer, _, _| mine(view).answer = Some(answer),
+        );
+        true
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_waiting()
+    }
+
+    /// The answer, if it was not a refusal.
+    pub fn found(&self) -> Option<&A> {
+        self.answer.as_ref()?.as_ref().ok()
+    }
+}
+
 /// What the service asks of the system, to be done on the app's own thread.
 enum Open {
     Path(PathBuf),
@@ -425,7 +532,7 @@ impl Host {
 
 /// The dialogs and the title bar belong to the window, so the service is never
 /// asked for them here. An update outside Windows opens its page instead of
-/// being downloaded (ADR 0023), so those two keep the refusal of the trait.
+/// being downloaded (ADR 0024), so those two keep the refusal of the trait.
 impl HostAdapter for Host {
     fn select_file(&self, _: &str) -> Option<String> {
         None

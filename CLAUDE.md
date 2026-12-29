@@ -131,6 +131,19 @@ updater/
 - **로컬 검증.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- --no-deps -D warnings`, `cargo test --workspace`. 안드로이드 작업은 이것 대신 아래 '안드로이드 작업의 검증'을 따른다.
 - **성능 감사.** 크레이트가 착륙하면 ASTRA에게 `docs/rust/packets/PA-astra-perf-audit.md` 기반의 `PAnn-astra-perf-<crate>.md`를 맡겨 같은 머신에서 2.x와 비교 측정한다(`benches/perf.rs` 대 `tests/migration/bench_oracle_<crate>.py`). 상대는 최신 CPython(`py -3.14`, 필요하면 free-threaded 3.14t)에서 도는 2.x다. M2·M5의 전체 감사에서는 최대 상주 메모리도 같이 잰다. 모든 연산에서 파이썬 이상이어야 하고 골든은 그대로 통과해야 하며, 보고서는 `docs/rust/perf/<crate>.md`, 등록부 항목은 `perf.<crate>`다. 파이프라인 전체(M2)와 출시 전(M5)에 한 번씩 더 돈다. 기능의 `implemented` 등록은 패리티(골든) 게이트이고 성능 감사는 별도의 `perf.<crate>` 항목으로 추적한다. 크레이트는 그 항목이 `implemented`가 되기 전까지 '감사 전' 상태이며, M2(`perf.pipeline-demo`)와 M5(`perf.release`)의 종료 조건에 들어간다. 파이썬보다 느리면 완료가 아니다.
 
+## 네이티브 화면 (3.x, ADR 0024)
+
+데스크톱 앱에는 화면이 둘 있다. 기본값은 타우리(웹뷰) 화면이고, 설정에서 고르거나 `--frontend=native`를 주면 GPUI로 만든 네이티브 화면(`apps/impulcifer-native`)이 열린다. 결정의 정본은 `docs/adr/0024-native-screen-on-gpui.md`다. 안드로이드에는 넣지 않는다.
+
+- **기본값은 타우리다.** 네이티브의 안정성을 유지보수자가 따로 증명하기 전에는 바꾸지 않는다. 2.x가 남긴 설정값 `ctk`도 타우리로 처리한다.
+- **배치는 2.x의 CustomTkinter 화면을 따른다.** Stable은 `gui/tabs/`의 위쪽 탭, Studio는 `gui/skins/`의 사이드바와 번호 붙은 카드다. 색, 간격, 글자 크기는 Coy의 토큰을 옮긴 `theme.rs`에만 둔다. 웹뷰 화면은 어떤 기능이 있고 언제 쓰는지를 알아보는 데만 쓰고 모양을 본뜨지 않는다.
+- **서비스는 `desk.rs`만 부른다.** `Desk`는 `Operations`를 언제나 백그라운드에서 부른다. 화면 코드에서 파일을 읽거나 기다리는 함수를 부르면 크레이트의 `clippy.toml`이 막고, `Operations`라는 이름을 다른 파일이 쓰면 정책 시험(`only_the_desk_of_the_native_screen_names_operations`)이 실패한다. JSON 커맨드를 거치게 바꾸지 않는다. 답은 `Latest`로 받아 먼저 한 질문의 늦은 답이 화면에 닿지 않게 한다.
+- **처리 옵션은 `options.rs`의 표에 있다.** 표의 한 줄이 이름, 입력 방법, 보일 조건, 요청에 들어갈 곳을 정한다. 화면에 없는 옵션은 요청에도 넣지 않는다. `ProcessingConfig`나 `RecordingOptions`에 필드를 추가하면 이 화면에도 추가한다. 빠뜨리면 이 크레이트의 시험이 실패한다.
+- **문자열은 웹뷰 화면과 같은 카탈로그를 쓴다**(`crates/impulcifer-service/locales/`, 아홉 파일).
+- **시작 표식.** `apps/impulcifer-app/src/startup.rs`가 네이티브를 시작하기 직전에 설정 옆에 `native-starting`을 만들고, 첫 프레임이 나온 뒤 `on_shown`이 지운다. 남아 있으면 다음 실행은 타우리로 시작하고 이유를 알린다. `on_shown`을 창을 만든 때로 앞당기지 말 것. 첫 프레임을 표시하다 죽는 실패를 놓친다.
+- **GPUI는 `vendor/`의 수정본이다.** `.cargo/config.toml`의 `[patch.crates-io]`가 연결한다. `Cargo.toml`로 옮기지 말 것. 파이썬 소스 배포본에는 `vendor/`가 없어 pip 빌드가 실패한다. 수정본은 여기서 직접 고치지 않고 Coy에서 고친 뒤 다시 복사하며, GPUI의 버전도 Coy와 함께 올린다(`vendor/README.md`).
+- **검증.** `cargo test -p impulcifer-native -p impulcifer-policy`와 Clippy를 돌리고, `python tests/app_smoke/native_start.py --exe target/debug/impulcifer-app`으로 첫 프레임까지 확인한다(`rust.yml`이 세 OS에서 같은 검사를 하고 화면 그림을 `native-start-<OS>`로 남긴다). 화면을 고쳤으면 `cargo run -p impulcifer-native --example stand_in`으로 직접 열어 본다. 가짜 오디오 장치를 쓰므로 소리를 내지 않는다. 두 스킨과 두 테마를 보고, 가장 작은 창(800x560)에서 독일어와 러시아어가 잘리지 않는지 본다.
+
 ## 안드로이드 앱 (3.x, ADR 0020)
 
 안드로이드 앱은 데스크톱과 같은 Tauri 셸에 휴대폰용 화면을 얹은 것이다(3.22.0). 결정의 정본은 `docs/adr/0020-android-app.md`, 빌드와 서명은 `docs/rust/PACKAGING.md`의 "Android", 화면은 `docs/rust/UI.md`의 "안드로이드 화면"이다. 범위는 유지보수자가 2026-11-15에 정했다. 3.x를 바탕으로 하고, 안드로이드에서 할 일이 없는 녹음만 빼며, 화면은 Studio를 토대로 작은 화면과 터치에 맞게 새로 만들고 Stable은 옮기지 않는다. 2.x Python 트리는 이식하지 않는다.

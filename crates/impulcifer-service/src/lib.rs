@@ -273,7 +273,7 @@ impl ImpulciferService {
             }
             IpcMethod::StartBrir => {
                 args.count(1, 1)?;
-                started(operations.launch_brir(brir::validation::decode(args.get(0))?)?)
+                started(operations.launch_brir(operations::BrirRequest::from_json(args.get(0))?)?)
             }
             IpcMethod::InspectRoomMeasurements => {
                 args.count(1, 1)?;

@@ -411,10 +411,48 @@ pub fn start<V: 'static>(
     );
 }
 
+/// What a processing job that has ended wants the person to act on. The numbers
+/// for each speaker stand in the README beside the files.
+fn advice(job: &Job, cx: &App) -> Vec<SharedString> {
+    if job.is_running() {
+        return Vec::new();
+    }
+    let warnings = job.lines.iter();
+    let warnings = warnings.filter(|line| line.level == LogLevel::Warning);
+    let mut advice: Vec<_> = warnings
+        .map(|line| line_text(job.view.kind, line, cx))
+        .collect();
+    let average = match &job.view.result {
+        Some(JobResult::Brir(result)) => result.headphones.as_ref(),
+        _ => None,
+    };
+    let hertz = |hz: f64| match hz {
+        hz if hz < 1000.0 => format!("{hz:.0} Hz"),
+        hz => format!("{} kHz", (hz / 100.0).round() / 10.0),
+    };
+    let bands = average.into_iter().flat_map(|average| &average.spread);
+    let bands = bands.filter(|band| band.left_db.max(band.right_db) >= 6.0);
+    let bands: Vec<_> = bands
+        .map(|band| format!("{}–{}", hertz(band.lo_hz), hertz(band.hi_hz)))
+        .collect();
+    if !bands.is_empty() {
+        let bands = bands.join(", ");
+        advice.push(tf(cx, "headphones_vary", &[("bands", &bands)]));
+    }
+    advice
+}
+
 /// The stage, the bar and the log of a processing job.
 pub fn report(jobs: &Entity<Jobs>, cx: &App) -> Div {
     let this = jobs.read(cx);
     let c = Colors::get(cx);
+    let advice = this.job().map(|job| advice(job, cx)).unwrap_or_default();
+    let height = if advice.is_empty() { 280.0 } else { 200.0 };
+    let advice = advice.into_iter().map(|text| {
+        let warning = crate::desk::Severity::Warning;
+        crate::widgets::note(warning, text, None, cx).flex_none()
+    });
+    let advice: Vec<_> = advice.collect();
     v_flex()
         .w_full()
         .gap(theme::SPACE_3)
@@ -430,5 +468,16 @@ pub fn report(jobs: &Entity<Jobs>, cx: &App) -> Div {
                 )
                 .child(progress("job-progress", job, cx))
         })
-        .child(div().h(px(280.0)).child(this.log(jobs, cx)))
+        .when(!advice.is_empty(), |column| {
+            column.child(
+                v_flex()
+                    .id("job-advice")
+                    .w_full()
+                    .max_h(px(180.0))
+                    .overflow_y_scroll()
+                    .gap(theme::SPACE_2)
+                    .children(advice),
+            )
+        })
+        .child(div().h(px(height)).child(this.log(jobs, cx)))
 }

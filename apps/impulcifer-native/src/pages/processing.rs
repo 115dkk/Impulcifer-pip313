@@ -1,45 +1,102 @@
-//! Making the BRIR: the measurement folder, the test signal, and the options of
-//! [`crate::options`].
+//! Making the BRIR. What can be chosen stands in [`crate::options`]; the page
+//! holds the values, asks the service about them as they change, and says below
+//! a field what it found out.
 
-use std::collections::HashMap;
+mod assign;
+mod findings;
 
+use std::collections::{HashMap, HashSet};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Card, Parts};
 use crate::desk::{
-    Bootstrap, BrirRequest, DECAY_SPEAKERS, Desk, DetectedSweep, JobKind, Latest, Severity,
+    Bootstrap, BrirRequest, Check, DECAY_SPEAKERS, Desk, DetectedSweep, EqChoices, EqInspection,
+    JobKind, Latest, MeasurementFile, Purpose, RecordingInspection, SweepLocations,
+    TestSignalCheck, TestSignalVerdict,
 };
-use crate::form::{Choice, Say, enter, number, on_typing, text_input, typed};
+use crate::form::{Choice, enter, on_typing, text_input, typed};
 use crate::jobs::{self, Jobs};
-use crate::options::{self, CARDS, Entry, Group, Opt, Part, Values};
+use crate::measured::Assigned;
+use crate::options::{self, Blank, Block, CARDS, Entry, Fold, Opt, SignalReads, Values, Wrong};
 use crate::problem::Trouble;
 use crate::strings::{label, t, tf};
 use crate::theme::{self, Colors};
-use crate::widgets::{self, CHOICE_WIDTH, NUMBER_WIDTH, Pick, field, note, row, rows, wide_row};
+use crate::widgets::{self, CHOICE_WIDTH, NUMBER_WIDTH, Pick, field, row, rows, wide_row};
 
 /// The state of one option, as its row in the table asks for it.
 enum Control {
     Toggle(bool),
     Text(Entity<InputState>),
     Choice(Choice),
+    Several(Vec<&'static str>),
+    /// Never empty: the first line stands for the folder's own file.
+    Takes(Vec<Take>),
     PerSpeaker(Vec<(&'static str, Entity<InputState>)>),
+    Map(Purpose),
+    Nothing,
 }
 
-struct Controls(HashMap<&'static str, Control>);
+/// What the first line of a list means while it is empty.
+const HEADPHONES_BLANK: Option<Blank> = Some(Blank::Text("headphones.wav"));
 
-/// The controls with the context they are read in.
-struct Entered<'a>(&'a Controls, &'a App);
+struct Take {
+    /// Told apart from the others for as long as the app runs.
+    number: usize,
+    file: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// A measurement file: what it holds, and what the person has made of that.
+#[derive(Default)]
+struct Measured {
+    check: Check<String, MeasurementFile>,
+    /// None as long as the service's own assignment stands.
+    own: Option<Assigned>,
+}
+
+pub struct Processing {
+    desk: Desk,
+    jobs: Entity<Jobs>,
+    controls: HashMap<&'static str, Control>,
+    /// What each option stood at when the app started.
+    starts: HashMap<&'static str, String>,
+    /// The folds that are open.
+    open: HashSet<&'static str>,
+    takes: usize,
+
+    detecting: Latest,
+    /// The folder that was looked at, and what it said.
+    detected: Option<(String, Result<DetectedSweep, Trouble>)>,
+    room: Measured,
+    speakers: Measured,
+    headphones: Measured,
+    recording: Check<RecordingInspection, SweepLocations>,
+    signal: Check<(String, TestSignalCheck), TestSignalVerdict>,
+    eq: Check<(String, EqChoices), EqInspection>,
+
+    starting: Latest,
+    refused: Option<Trouble>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The page as the option table reads it.
+struct Entered<'a>(&'a Processing, &'a App);
 
 impl Values for Entered<'_> {
     fn text(&self, id: &str) -> String {
-        let Self(controls, cx) = self;
-        match controls.0.get(id) {
+        let Self(page, cx) = self;
+        match page.controls.get(id) {
             Some(Control::Toggle(on)) => on.to_string(),
             Some(Control::Text(state)) => typed(state, cx),
             Some(Control::Choice(choice)) => choice.value(cx).to_string(),
+            Some(Control::Several(chosen)) => chosen.join(","),
+            Some(Control::Takes(takes)) => page.takes(takes, cx).join("\n"),
             Some(Control::PerSpeaker(states)) => states
                 .iter()
                 .map(|(speaker, state)| (speaker, typed(state, cx)))
@@ -47,31 +104,25 @@ impl Values for Entered<'_> {
                 .map(|(speaker, ms)| format!("{speaker}:{}", ms.replace(',', ".")))
                 .collect::<Vec<_>>()
                 .join(","),
-            None => String::new(),
+            Some(Control::Map(purpose)) => page
+                .assigned(*purpose)
+                .map(|(file, assigned)| assigned.map(file))
+                .unwrap_or_default(),
+            Some(Control::Nothing) | None => String::new(),
         }
     }
 
     fn on(&self, id: &str) -> bool {
-        matches!(self.0.0.get(id), Some(Control::Toggle(true)))
+        matches!(self.0.controls.get(id), Some(Control::Toggle(true)))
     }
 }
 
-pub struct Processing {
-    desk: Desk,
-    jobs: Entity<Jobs>,
-
-    folder: Entity<InputState>,
-    signal: Choice,
-    signal_seconds: Entity<InputState>,
-    signal_rate: Entity<InputState>,
-    signal_file: Entity<InputState>,
-    detecting: Latest,
-    detected: Option<Result<DetectedSweep, Trouble>>,
-
-    controls: Controls,
-    starting: Latest,
-    refused: Option<Trouble>,
-    _subscriptions: Vec<Subscription>,
+fn blank_text(blank: Option<Blank>, cx: &App) -> SharedString {
+    match blank {
+        Some(Blank::Key(key)) => t(cx, key),
+        Some(Blank::Text(text)) => text.into(),
+        None => SharedString::default(),
+    }
 }
 
 impl Processing {
@@ -83,88 +134,315 @@ impl Processing {
         cx: &mut Context<Self>,
     ) -> Self {
         let config = &boot.brir_defaults;
-        let mut controls = HashMap::new();
-        let mut subscriptions = vec![cx.observe(&jobs, |_, _, cx| cx.notify())];
-        let mut redraw = |state: &Entity<InputState>, window: &Window, cx: &mut Context<Self>| {
-            subscriptions.push(on_typing(state, window, cx, |page, _, _| {
-                page.refused = None;
-            }));
-        };
-        for part in options::parts() {
-            controls.insert(part.id, Control::Toggle((part.start)(config)));
-            for option in options::options_of(part) {
-                let start = (option.start)(config);
-                let control = match &option.entry {
-                    Entry::Toggle => Control::Toggle(start == "true"),
-                    Entry::Number(_) | Entry::File(_) => {
-                        let state = text_input(&start, window, cx);
-                        redraw(&state, window, cx);
-                        Control::Text(state)
-                    }
-                    Entry::Choice(entries) => {
-                        let entries = entries()
-                            .into_iter()
-                            .map(|(value, say)| (value.into(), say))
-                            .collect();
-                        Control::Choice(Choice::new(entries, &start, window, cx))
-                    }
-                    Entry::PerSpeaker => Control::PerSpeaker(
-                        DECAY_SPEAKERS
-                            .iter()
-                            .map(|&speaker| (speaker, text_input("", window, cx)))
-                            .collect(),
-                    ),
-                };
-                controls.insert(option.id, control);
-            }
-        }
-        for control in controls.values() {
-            if let Control::Choice(choice) = control {
-                subscriptions.push(choice.on_choice(window, cx, |page, _, _, _| {
-                    page.refused = None;
-                }));
-            }
-        }
-
-        let signals = [
-            ("auto", "option_test_signal_auto"),
-            ("default", "option_test_signal_default"),
-            ("manual", "option_test_signal_manual"),
-            ("file", "option_test_signal_file"),
-        ];
-        let signals = signals
-            .map(|(value, key)| (value.into(), Say::Key(key)))
-            .to_vec();
-        let signal = Choice::new(signals, "auto", window, cx);
-        subscriptions.push(signal.on_choice(window, cx, |page, _, _, _| page.refused = None));
-        let folder = text_input("", window, cx);
-        subscriptions.push(on_typing(&folder, window, cx, |page, _, _| {
-            page.refused = None;
-            page.detected = None;
-            page.detecting.give_up();
-        }));
-        Self {
+        let mut page = Self {
             desk,
-            jobs,
-            folder,
-            signal,
-            signal_seconds: text_input("6.15", window, cx),
-            signal_rate: text_input("48000", window, cx),
-            signal_file: text_input("", window, cx),
+            controls: HashMap::new(),
+            starts: HashMap::new(),
+            open: HashSet::new(),
+            takes: 0,
             detecting: Latest::default(),
             detected: None,
-            controls: Controls(controls),
+            room: Measured::default(),
+            speakers: Measured::default(),
+            headphones: Measured::default(),
+            recording: Check::default(),
+            signal: Check::default(),
+            eq: Check::default(),
             starting: Latest::default(),
             refused: None,
-            _subscriptions: subscriptions,
+            _subscriptions: vec![cx.observe(&jobs, |_, _, cx| cx.notify())],
+            jobs,
+        };
+        for block in options::blocks() {
+            if let Some(switch) = &block.switch {
+                let on = (switch.start)(config);
+                page.controls.insert(switch.id, Control::Toggle(on));
+                page.starts.insert(switch.id, on.to_string());
+            }
+            for option in block.options() {
+                if page.controls.contains_key(option.id) {
+                    continue;
+                }
+                let start = (option.start)(config);
+                let control = page.control(option, &start, window, cx);
+                page.controls.insert(option.id, control);
+                page.starts.insert(option.id, start);
+            }
+        }
+        page.ask_again(window, cx);
+        page
+    }
+
+    fn control(
+        &mut self,
+        option: &Opt,
+        start: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Control {
+        match &option.entry {
+            Entry::Toggle => Control::Toggle(start == "true"),
+            Entry::Number(_) | Entry::Text | Entry::File(_) => {
+                let state = text_input(start, window, cx);
+                let blank = blank_text(option.blank, cx);
+                state.update(cx, |state, cx| state.set_placeholder(blank, window, cx));
+                self._subscriptions
+                    .push(on_typing(&state, window, cx, Self::changed));
+                Control::Text(state)
+            }
+            Entry::Choice(entries) => {
+                let entries = entries().into_iter();
+                let entries = entries.map(|(value, say)| (value.into(), say)).collect();
+                let choice = Choice::new(entries, start, window, cx);
+                self._subscriptions
+                    .push(choice.on_choice(window, cx, |page, _, window, cx| {
+                        page.changed(window, cx);
+                    }));
+                Control::Choice(choice)
+            }
+            Entry::Several(_) => Control::Several(Vec::new()),
+            Entry::Takes => Control::Takes(vec![self.take("", HEADPHONES_BLANK, window, cx)]),
+            Entry::PerSpeaker => Control::PerSpeaker(
+                DECAY_SPEAKERS
+                    .iter()
+                    .map(|&speaker| {
+                        let state = text_input("", window, cx);
+                        self._subscriptions
+                            .push(on_typing(&state, window, cx, Self::changed));
+                        (speaker, state)
+                    })
+                    .collect(),
+            ),
+            Entry::Map(purpose) => Control::Map(*purpose),
+            Entry::Finding => Control::Nothing,
+        }
+    }
+
+    fn take(
+        &mut self,
+        path: &str,
+        blank: Option<Blank>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Take {
+        self.takes += 1;
+        let file = text_input(path, window, cx);
+        let blank = blank_text(blank, cx);
+        file.update(cx, |state, cx| state.set_placeholder(blank, window, cx));
+        Take {
+            number: self.takes,
+            _subscription: on_typing(&file, window, cx, Self::changed),
+            file,
         }
     }
 
     pub fn translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.signal.translate(window, cx);
-        for control in self.controls.0.values_mut() {
+        for control in self.controls.values_mut() {
             if let Control::Choice(choice) = control {
                 choice.translate(window, cx);
+            }
+        }
+        for option in options::blocks().flat_map(Block::options) {
+            if let Some(Control::Text(state)) = self.controls.get(option.id) {
+                let blank = blank_text(option.blank, cx);
+                state.update(cx, |state, cx| state.set_placeholder(blank, window, cx));
+            }
+        }
+    }
+
+    // ---- The values
+
+    /// The recordings that the lines of a list stand for. An empty first line is
+    /// the folder's own file once another line names one; alone it leaves the
+    /// choice to the service.
+    fn takes(&self, takes: &[Take], cx: &App) -> Vec<String> {
+        let mut files: Vec<_> = takes.iter().map(|take| typed(&take.file, cx)).collect();
+        if files[0].is_empty() && files.iter().any(|file| !file.is_empty()) {
+            files[0] = "headphones.wav".into();
+        }
+        files.retain(|file| !file.is_empty());
+        files
+    }
+
+    fn measured(&self, purpose: Purpose) -> &Measured {
+        match purpose {
+            Purpose::Room => &self.room,
+            Purpose::Brir => &self.speakers,
+            Purpose::Headphones => &self.headphones,
+        }
+    }
+
+    fn measured_mut(&mut self, purpose: Purpose) -> &mut Measured {
+        match purpose {
+            Purpose::Room => &mut self.room,
+            Purpose::Brir => &mut self.speakers,
+            Purpose::Headphones => &mut self.headphones,
+        }
+    }
+
+    /// What a measurement file holds, and which of it is used for which ear.
+    fn assigned(&self, purpose: Purpose) -> Option<(&MeasurementFile, Assigned)> {
+        let measured = self.measured(purpose);
+        let file = measured.check.found()?;
+        let assigned = measured.own.clone();
+        Some((file, assigned.unwrap_or_else(|| Assigned::automatic(file))))
+    }
+
+    /// Enters a value for the person, written as the option table writes it.
+    pub fn put(
+        &mut self,
+        id: &'static str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.controls.get_mut(id) {
+            Some(Control::Toggle(on)) => *on = value == "true",
+            Some(Control::Text(state)) => enter(state, value.to_owned(), window, cx),
+            Some(Control::Choice(choice)) => choice.choose(value, window, cx),
+            Some(Control::Several(chosen)) => {
+                let known = options::blocks().flat_map(Block::options);
+                let entries =
+                    known
+                        .filter(|option| option.id == id)
+                        .find_map(|option| match option.entry {
+                            Entry::Several(entries) => Some(entries()),
+                            _ => None,
+                        });
+                let entries = entries.into_iter().flatten().map(|(value, _)| value);
+                *chosen = entries
+                    .filter(|entry| value.split(',').any(|listed| listed == *entry))
+                    .collect();
+            }
+            Some(Control::PerSpeaker(states)) => {
+                let given: HashMap<_, _> =
+                    value.split(',').filter_map(|p| p.split_once(':')).collect();
+                for (speaker, state) in states {
+                    let ms = given.get(speaker).copied().unwrap_or_default();
+                    enter(state, ms.to_owned(), window, cx);
+                }
+            }
+            Some(Control::Takes(_)) => {
+                let mut lines = value.lines();
+                let first = lines.next().unwrap_or_default();
+                let mut takes = vec![self.take(first, HEADPHONES_BLANK, window, cx)];
+                takes.extend(lines.map(|line| self.take(line, None, window, cx)));
+                self.controls.insert(id, Control::Takes(takes));
+            }
+            Some(Control::Map(_) | Control::Nothing) | None => {}
+        }
+        self.changed(window, cx);
+    }
+
+    /// Something on the page is another than before.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refused = None;
+        self.ask_again(window, cx);
+        cx.notify();
+    }
+
+    /// Asks the service about whatever has changed since it was asked last.
+    fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let values = Entered(&*self, cx);
+        let folder = values.text("dir_path");
+        let known_folder = !folder.is_empty();
+
+        let eq = (known_folder && values.on("do_equalization"))
+            .then(|| (folder.clone(), options::eq_choices(&values)));
+        let of_file = |wanted: bool, source: &str, id: &str| {
+            Some(values.text(id))
+                .filter(|file| wanted && values.is(source, "file") && !file.is_empty())
+        };
+        let files = [
+            (
+                Purpose::Brir,
+                of_file(true, "brir_source", "brir_measurement_file"),
+            ),
+            (
+                Purpose::Room,
+                of_file(
+                    values.on("do_room_correction"),
+                    "room_source",
+                    "room_measurement_file",
+                ),
+            ),
+            (
+                Purpose::Headphones,
+                of_file(
+                    values.on("do_headphone_compensation"),
+                    "headphone_source",
+                    "headphone_measurement_file",
+                ),
+            ),
+        ];
+        let own_sweep = values
+            .on("own_sweep")
+            .then(|| values.text("brir_recording_sweep"));
+        let recording = RecordingInspection {
+            recording_file: values.text("brir_recording_file"),
+            test_signal: match own_sweep {
+                Some(_) => None,
+                None => options::test_signal(&values).unwrap_or_default(),
+            },
+            recording_sweep: own_sweep,
+            dir_path: known_folder.then(|| folder.clone()),
+        };
+        let recording = (values.is("brir_source", "recording")
+            && !recording.recording_file.is_empty()
+            && recording.recording_sweep.as_deref() != Some(""))
+        .then_some(recording);
+        let takes: Vec<_> = values
+            .text("headphone_files")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let reads_takes =
+            values.on("do_headphone_compensation") && values.is("headphone_source", "folder");
+        let check = TestSignalCheck {
+            test_signal: values.text("test_signal_file"),
+            speakers: values.is("brir_source", "folder"),
+            headphone_file: (reads_takes && takes.len() < 2)
+                .then(|| takes.first().cloned().unwrap_or_default()),
+            headphone_files: (reads_takes && takes.len() > 1).then_some(takes),
+        };
+        let signal = (known_folder
+            && options::signal_reads(&values) != SignalReads::Nothing
+            && values.is("test_signal", "file")
+            && !check.test_signal.is_empty())
+        .then_some((folder, check));
+
+        self.eq.follow(
+            eq,
+            window,
+            cx,
+            |page: &Self, (dir, eq), cx| page.desk.inspect_eq(dir, eq, cx),
+            |page| &mut page.eq,
+        );
+        self.recording.follow(
+            recording,
+            window,
+            cx,
+            |page: &Self, request, cx| page.desk.inspect_brir_recording(request, cx),
+            |page| &mut page.recording,
+        );
+        self.signal.follow(
+            signal,
+            window,
+            cx,
+            |page: &Self, (dir, check), cx| page.desk.check_test_signal(dir, check, cx),
+            |page| &mut page.signal,
+        );
+        for (purpose, file) in files {
+            let measured = self.measured_mut(purpose);
+            let another = measured.check.follow(
+                file,
+                window,
+                cx,
+                move |page: &Self, path, cx| page.desk.inspect_measurement_file(path, purpose, cx),
+                move |page| &mut page.measured_mut(purpose).check,
+            );
+            if another {
+                measured.own = None;
             }
         }
     }
@@ -172,32 +450,15 @@ impl Processing {
     // ---- The request
 
     pub fn request(&self, cx: &App) -> Result<BrirRequest, Trouble> {
-        let folder = typed(&self.folder, cx);
-        if folder.is_empty() {
-            return Err(Trouble::Said("error_processing_folder_required"));
-        }
+        let values = Entered(self, cx);
         let mut request = BrirRequest::default();
-        request.config.dir_path = Some(folder);
-        request.config.test_signal = self.test_signal(cx)?;
-        options::write(&Entered(&self.controls, cx), &mut request).map_err(Trouble::NotANumber)?;
-        Ok(request)
-    }
-
-    /// `None` leaves the choice to the service, which looks at the recordings.
-    fn test_signal(&self, cx: &App) -> Result<Option<String>, Trouble> {
-        match self.signal.value(cx).as_ref() {
-            "auto" => Ok(None),
-            "manual" => {
-                let wrong = || Trouble::Said("error_test_signal_manual_invalid");
-                let seconds = number(&typed(&self.signal_seconds, cx)).ok_or_else(wrong)?;
-                let rate = number(&typed(&self.signal_rate, cx)).ok_or_else(wrong)?;
-                Ok(Some(format!("generate:{seconds}s@{}", rate.round())))
-            }
-            "file" => match typed(&self.signal_file, cx) {
-                file if file.is_empty() => Err(Trouble::Said("error_test_signal_file_required")),
-                file => Ok(Some(file)),
-            },
-            bundled => Ok(Some(bundled.to_owned())),
+        options::write(&values, &mut request).map_err(|(option, wrong)| match wrong {
+            Wrong::NoNumber => Trouble::NotANumber(option.label),
+            Wrong::Said(key) => Trouble::said(key),
+        })?;
+        match self.blocked(cx) {
+            Some(trouble) => Err(trouble),
+            None => Ok(request),
         }
     }
 
@@ -222,58 +483,53 @@ impl Processing {
         );
     }
 
+    /// Looks up the sweep that the folder's recordings were made with.
     fn detect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detected = None;
-        let request = self.desk.detect_sweep(typed(&self.folder, cx), cx);
+        let folder = Entered(self, cx).text("dir_path");
+        let request = self.desk.detect_sweep(folder.clone(), cx);
         self.detecting
-            .ask(request, window, cx, |page, answer, window, cx| {
+            .ask(request, window, cx, move |page, answer, window, cx| {
+                let current = Entered(page, cx).text("dir_path") == folder;
                 if let Ok(DetectedSweep {
                     detection: Some(found),
                     ..
                 }) = &answer
+                    && current
                 {
                     let seconds = format!("{:.2}", found.duration());
-                    let rate = found.fs.to_string();
-                    for (state, text) in
-                        [(&page.signal_seconds, seconds), (&page.signal_rate, rate)]
-                    {
-                        enter(state, text, window, cx);
-                    }
+                    page.put("test_signal_seconds", &seconds, window, cx);
+                    page.put("test_signal_rate", &found.fs.to_string(), window, cx);
                 }
-                page.detected = Some(answer.map_err(Trouble::from));
+                page.detected = Some((folder, answer.map_err(Trouble::from)));
             });
+        cx.notify();
     }
 
     // ---- What stands on the page
 
     pub fn parts(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Parts {
-        let mut cards = vec![Card {
-            title: t(cx, "studio_card_input_files"),
-            aside: None,
-            body: self.input_card(cx),
-        }];
-        for card in CARDS {
-            cards.push(Card {
+        let cards = CARDS.iter().map(|card| {
+            let blocks = card.blocks.iter().enumerate();
+            let blocks: Vec<_> = blocks
+                .map(|(at, block)| self.block(at, block, cx))
+                .collect();
+            Card {
                 title: t(cx, card.title),
                 aside: None,
                 body: v_flex()
                     .id(card.id)
                     .w_full()
-                    .children(
-                        card.parts
-                            .iter()
-                            .enumerate()
-                            .map(|(at, part)| self.part(at, part, cx)),
-                    )
+                    .children(blocks)
                     .into_any_element(),
-            });
-        }
+            }
+        });
         Parts {
+            cards: cards.collect(),
             title: t(cx, "studio_processing_title"),
             subtitle: t(cx, "studio_processing_subtitle"),
             trouble: self.refused.as_ref().map(|trouble| trouble.problem(cx)),
             actions: self.actions(cx),
-            cards,
         }
     }
 
@@ -291,121 +547,30 @@ impl Processing {
         ]
     }
 
-    fn input_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let folder = label(cx, "label_your_recordings");
-        let mut lines = vec![wide_row(
-            folder.clone(),
-            None,
-            widgets::path_field("measurement-folder", folder, &self.folder, Pick::Folder, cx),
-            cx,
-        )];
-        let signal = label(cx, "label_test_signal_source");
-        let control = v_flex()
-            .w_full()
-            .gap(theme::SPACE_2)
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(theme::SPACE_2)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.signal.select("test-signal", signal.clone())),
-                    )
-                    .child(
-                        widgets::button("detect-sweep", t(cx, "button_detect_sweep"))
-                            .loading(self.detecting.is_waiting())
-                            .disabled(
-                                self.detecting.is_waiting() || typed(&self.folder, cx).is_empty(),
-                            )
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.detect(window, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .children(self.detection(cx));
-        lines.push(wide_row(signal, None, control, cx));
-        match self.signal.value(cx).as_ref() {
-            "manual" => {
-                for (id, key, state) in [
-                    (
-                        "signal-seconds",
-                        "label_sweep_duration",
-                        &self.signal_seconds,
-                    ),
-                    ("signal-rate", "label_sweep_fs", &self.signal_rate),
-                ] {
-                    let label = label(cx, key);
-                    let field = div().w(NUMBER_WIDTH).child(field(id, label.clone(), state));
-                    lines.push(row(label, None, field, cx));
-                }
-            }
-            "file" => {
-                let label = label(cx, "label_test_signal");
-                lines.push(wide_row(
-                    label.clone(),
-                    None,
-                    widgets::path_field("signal-file", label, &self.signal_file, Pick::Audio, cx),
-                    cx,
-                ));
-            }
-            _ => {}
-        }
-        rows(lines, cx).into_any_element()
-    }
-
-    /// What the recordings say about the sweep they were made with.
-    fn detection(&self, cx: &App) -> Option<Div> {
-        let found = match self.detected.as_ref()? {
-            Ok(found) => found,
-            Err(trouble) => return Some(widgets::problem_note(&trouble.problem(cx), cx)),
-        };
-        let Some(sweep) = &found.detection else {
-            let text = t(cx, "message_sweep_detect_failed");
-            return Some(note(Severity::Warning, text, None, cx));
-        };
-        let sure = sweep.confidence == "high";
-        let confidence = t(
-            cx,
-            if sure {
-                "message_sweep_detect_confidence_high"
-            } else {
-                "message_sweep_detect_confidence_low"
-            },
-        );
-        let text = tf(
-            cx,
-            "message_sweep_detected",
-            &[
-                ("fs", &sweep.fs.to_string()),
-                ("duration", &format!("{:.2}", sweep.duration())),
-                ("segments", &sweep.n_segments.to_string()),
-                ("files", &sweep.source_files.join(", ")),
-                ("confidence", &confidence),
-            ],
-        );
-        let severity = if sure {
-            Severity::Info
-        } else {
-            Severity::Warning
-        };
-        Some(note(severity, text, None, cx))
-    }
-
     /// A switch, and below it the options it turns on.
-    fn part(&self, at: usize, part: &'static Part, cx: &mut Context<Self>) -> AnyElement {
+    fn block(&self, at: usize, block: &'static Block, cx: &mut Context<Self>) -> AnyElement {
         let (hairline, border) = {
             let c = Colors::get(cx);
             (c.hairline, c.border)
         };
-        let on = Entered(&self.controls, cx).on(part.id);
-        let title = label(cx, part.label);
+        let on = match &block.switch {
+            Some(switch) => Entered(self, cx).on(switch.id),
+            None => true,
+        };
+        let has_options = !block.rows.is_empty() || !block.folds.is_empty();
+        let lines = (on && has_options).then(|| {
+            let mut lines = self.options(block.rows, cx);
+            lines.extend(block.folds.iter().filter_map(|fold| self.fold(fold, cx)));
+            rows(lines, cx)
+        });
+        let Some(switch) = &block.switch else {
+            return div().w_full().children(lines).into_any_element();
+        };
+        let title = label(cx, switch.label);
         let head = row(
             title.clone(),
-            Some(t(cx, part.help)),
-            self.toggle(part.id, title, on, false, cx),
+            Some(t(cx, switch.help)),
+            self.toggle(switch.id, title, on, false, cx),
             cx,
         );
         v_flex()
@@ -413,71 +578,207 @@ impl Processing {
             .py(px(10.0))
             .when(at > 0, |div| div.border_t_1().border_color(hairline))
             .child(head)
-            .when(on && !part.groups.is_empty(), |column| {
-                column.child(
-                    v_flex()
-                        .w_full()
-                        .mt(theme::SPACE_2)
-                        .pl(theme::SPACE_4)
-                        .border_l_1()
-                        .border_color(border)
-                        .children(part.groups.iter().map(|group| self.group(group, cx))),
-                )
-            })
+            .children(lines.map(|lines| {
+                lines
+                    .mt(theme::SPACE_2)
+                    .pl(theme::SPACE_4)
+                    .border_l_1()
+                    .border_color(border)
+            }))
             .into_any_element()
     }
 
-    fn group(&self, group: &'static Group, cx: &mut Context<Self>) -> AnyElement {
+    fn options(&self, options: &'static [Opt], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let offered: Vec<&'static Opt> = {
-            let values = Entered(&self.controls, cx);
-            let offered = group.options.iter();
-            offered.filter(|option| (option.offered)(&values)).collect()
+            let values = Entered(self, cx);
+            let offered = options.iter().filter(|option| (option.offered)(&values));
+            offered
+                .filter(|option| !matches!(option.entry, Entry::Map(_)))
+                .collect()
         };
-        let lines: Vec<AnyElement> = offered
+        offered
             .into_iter()
             .map(|option| self.option(option, cx))
-            .collect();
-        v_flex()
-            .w_full()
-            .children(
-                group
-                    .title
-                    .map(|title| widgets::subheading(t(cx, title), cx)),
+            .collect()
+    }
+
+    /// One line that says what is in it, and the options once it is open.
+    fn fold(&self, fold: &'static Fold, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offered: Vec<&'static Opt> = {
+            let values = Entered(self, cx);
+            let offered = fold.options().filter(|option| (option.offered)(&values));
+            offered.collect()
+        };
+        if offered.is_empty() {
+            return None;
+        }
+        let changed = {
+            let values = Entered(self, cx);
+            let changed = |option: &&&Opt| values.text(option.id) != self.starts[option.id];
+            offered.iter().filter(changed).count()
+        };
+        let open = self.open.contains(fold.id);
+        let ring = Colors::get(cx).accent_ink;
+        let muted = Colors::get(cx).muted;
+        let title = t(cx, fold.title);
+        let about = t(cx, fold.about);
+        let head = h_flex()
+            .id(fold.id)
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .aria_description(about.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .items_start()
+            .gap(theme::SPACE_2)
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(cx.listener(move |page, _, _, cx| {
+                if !page.open.remove(fold.id) {
+                    page.open.insert(fold.id);
+                }
+                cx.notify();
+            }))
+            .child(
+                div().flex_none().pt(px(2.0)).child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .small()
+                    .text_color(muted),
+                ),
             )
-            .child(rows(lines, cx))
-            .into_any_element()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.0))
+                    .child(widgets::label_text(title))
+                    .child(widgets::muted(about, cx)),
+            );
+        let back = (changed > 0).then(|| {
+            let count = tf(cx, "fold_changed", &[("count", &changed.to_string())]);
+            let reset = open.then(|| {
+                let id = ElementId::from((ElementId::from("reset"), fold.id));
+                widgets::button(id, t(cx, "studio_adv_reset"))
+                    .small()
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        for option in fold.options() {
+                            let start = page.starts[option.id].clone();
+                            page.put(option.id, &start, window, cx);
+                        }
+                    }))
+            });
+            h_flex()
+                .flex_none()
+                .gap(theme::SPACE_2)
+                .child(widgets::muted(count, cx))
+                .children(reset)
+        });
+        let body = open.then(|| {
+            let mut later = false;
+            let groups: Vec<_> = fold
+                .groups
+                .iter()
+                .filter_map(|group| {
+                    let lines = self.options(group.options, cx);
+                    (!lines.is_empty()).then(|| {
+                        let after = std::mem::replace(&mut later, true);
+                        v_flex()
+                            .w_full()
+                            .when(after, |group| group.pt(theme::SPACE_4))
+                            .children(
+                                group
+                                    .title
+                                    .map(|title| widgets::subheading(t(cx, title), cx)),
+                            )
+                            .child(rows(lines, cx))
+                    })
+                })
+                .collect();
+            v_flex()
+                .w_full()
+                .pt(theme::SPACE_1)
+                .pl(theme::SPACE_6)
+                .children(groups)
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(theme::SPACE_3)
+                        .child(head)
+                        .children(back),
+                )
+                .children(body)
+                .into_any_element(),
+        )
     }
 
     fn option(&self, option: &'static Opt, cx: &mut Context<Self>) -> AnyElement {
         let label = label(cx, option.label);
         let (locked, help) = {
-            let values = Entered(&self.controls, cx);
+            let values = Entered(self, cx);
             ((option.locked)(&values), (option.help)(&values))
         };
-        let help = locked.or(help).map(|key| t(cx, key));
+        let help = match locked {
+            Some(reason) => vec![reason],
+            None => help,
+        };
+        let help: Vec<_> = help.into_iter().map(|key| t(cx, key)).collect();
+        let help = (!help.is_empty()).then(|| SharedString::from(help.join(" ")));
         let locked = locked.is_some();
-        match (&self.controls.0[option.id], &option.entry) {
+        let below = self.below(option.id, cx);
+        match (&self.controls[option.id], &option.entry) {
             (Control::Toggle(on), _) => {
                 let switch = self.toggle(option.id, label.clone(), *on && !locked, locked, cx);
                 row(label, help, switch, cx)
             }
             (Control::Text(state), Entry::File(what)) => {
                 let field = widgets::path_field(option.id, label.clone(), state, *what, cx);
-                wide_row(label, help, field, cx)
+                widgets::found_row(label, help, field, below, cx)
             }
-            (Control::Text(state), entry) => {
-                let unit = match entry {
-                    Entry::Number(Some(unit)) => Some(t(cx, unit)),
-                    _ => None,
-                };
+            (Control::Text(state), Entry::Number(unit)) => {
+                let unit = unit.map(|unit| t(cx, unit));
                 let field = field(option.id, label.clone(), state)
                     .disabled(locked)
                     .when_some(unit, |field, unit| field.suffix(widgets::muted(unit, cx)));
                 row(label, help, div().w(NUMBER_WIDTH).child(field), cx)
             }
+            (Control::Text(state), _) => {
+                let field = field(option.id, label.clone(), state).disabled(locked);
+                widgets::found_row(label, help, field, below, cx)
+            }
+            (Control::Choice(choice), _) if option.id == "test_signal" => {
+                let control = self.signal_control(choice, label.clone(), cx);
+                widgets::found_row(label, help, control, below, cx)
+            }
+            (Control::Choice(choice), _) if option.wide => {
+                let select = choice.select(option.id, label.clone()).disabled(locked);
+                widgets::found_row(label, help, select, below, cx)
+            }
             (Control::Choice(choice), _) => {
                 let select = choice.select(option.id, label.clone()).disabled(locked);
-                row(label, help, div().w(CHOICE_WIDTH).child(select), cx)
+                let line = row(label, help, div().w(CHOICE_WIDTH).child(select), cx);
+                widgets::with_findings(line, below)
+            }
+            (Control::Several(chosen), Entry::Several(entries)) => {
+                let boxes = self.boxes(option.id, chosen, entries(), cx);
+                wide_row(label, help, boxes, cx)
+            }
+            (Control::Takes(takes), _) => {
+                let list = self.take_list(option, takes, cx);
+                widgets::found_row(label, help, list, below, cx)
             }
             (Control::PerSpeaker(states), _) => {
                 let fields = states.iter().map(|(speaker, state)| {
@@ -500,7 +801,132 @@ impl Processing {
                     .children(fields);
                 wide_row(label, help, grid, cx)
             }
+            _ => widgets::found_row(label, help, div(), below, cx),
         }
+    }
+
+    fn signal_control(
+        &self,
+        choice: &Choice,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let no_folder = !Entered(self, cx).given("dir_path");
+        let looking = self.detecting.is_waiting();
+        h_flex()
+            .w_full()
+            .gap(theme::SPACE_2)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(choice.select("test_signal", label)),
+            )
+            .child(
+                widgets::button("detect-sweep", t(cx, "button_detect_sweep"))
+                    .loading(looking)
+                    .disabled(looking || no_folder)
+                    .on_click(cx.listener(|page, _, window, cx| page.detect(window, cx))),
+            )
+    }
+
+    fn boxes(
+        &self,
+        id: &'static str,
+        chosen: &[&'static str],
+        entries: Vec<(&'static str, crate::form::Say)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let chosen: Vec<&str> = chosen.to_vec();
+        let boxes = entries.into_iter().map(|(value, say)| {
+            let mut others = chosen.clone();
+            others.retain(|known| *known != value);
+            let turn = cx.listener(move |page, on: &bool, window, cx| {
+                let mut chosen = others.clone();
+                if *on {
+                    chosen.push(value);
+                }
+                page.put(id, &chosen.join(","), window, cx);
+            });
+            Checkbox::new((ElementId::from(id), value))
+                .label(say.text(cx))
+                .checked(chosen.contains(&value))
+                .on_change(turn)
+        });
+        let boxes: Vec<_> = boxes.collect();
+        h_flex()
+            .id(id)
+            .w_full()
+            .flex_wrap()
+            .pt(px(6.0))
+            .gap_x(theme::SPACE_5)
+            .gap_y(theme::SPACE_2)
+            .children(boxes)
+    }
+
+    fn take_list(
+        &self,
+        option: &'static Opt,
+        takes: &[Take],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = option.id;
+        let alone = takes.len() == 1;
+        let lines = takes.iter().enumerate().map(|(at, take)| {
+            let number = take.number;
+            let name = tf(cx, "aria_headphone_file_n", &[("n", &(at + 1).to_string())]);
+            let remove = (!alone).then(|| {
+                widgets::icon_button(
+                    ("remove-take", number),
+                    IconName::X,
+                    t(cx, "aria_headphone_file_remove"),
+                )
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    if let Some(Control::Takes(takes)) = page.controls.get_mut(id) {
+                        takes.retain(|take| take.number != number);
+                        // Whichever line is the first now stands for the folder's.
+                        let blank = blank_text(HEADPHONES_BLANK, cx);
+                        takes[0]
+                            .file
+                            .update(cx, |state, cx| state.set_placeholder(blank, window, cx));
+                    }
+                    page.changed(window, cx);
+                }))
+            });
+            v_flex()
+                .w_full()
+                .gap(theme::SPACE_1)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme::SPACE_1)
+                        .child(div().flex_1().min_w_0().child(widgets::path_field(
+                            (id, number),
+                            name,
+                            &take.file,
+                            Pick::Wav,
+                            cx,
+                        )))
+                        .children(remove),
+                )
+                .children(self.about_take(at, takes, cx))
+        });
+        let lines: Vec<_> = lines.collect();
+        let add = widgets::button("add-take", t(cx, "button_add_recording")).on_click(cx.listener(
+            move |page, _, window, cx| {
+                let take = page.take("", None, window, cx);
+                if let Some(Control::Takes(takes)) = page.controls.get_mut(id) {
+                    takes.push(take);
+                }
+                page.changed(window, cx);
+            },
+        ));
+        v_flex()
+            .id(id)
+            .w_full()
+            .gap(theme::SPACE_2)
+            .children(lines)
+            .child(h_flex().child(add))
     }
 
     fn toggle(
@@ -511,10 +937,9 @@ impl Processing {
         locked: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let turn = cx.listener(move |page, on, _, cx| {
-            page.controls.0.insert(id, Control::Toggle(*on));
-            page.refused = None;
-            cx.notify();
+        let turn = cx.listener(move |page, on, window, cx| {
+            page.controls.insert(id, Control::Toggle(*on));
+            page.changed(window, cx);
         });
         widgets::switch(id, label, on, turn).disabled(locked)
     }
@@ -522,7 +947,36 @@ impl Processing {
 
 #[cfg(test)]
 impl Processing {
-    pub fn folder(&self) -> &Entity<InputState> {
-        &self.folder
+    /// Whether the option stands on the page and can be used.
+    pub fn offers(&self, id: &str, cx: &App) -> bool {
+        let values = Entered(self, cx);
+        options::blocks().any(|block| {
+            block
+                .switch
+                .as_ref()
+                .is_none_or(|switch| values.on(switch.id))
+                && block
+                    .options()
+                    .any(|option| option.id == id && options::usable(option, &values))
+        })
+    }
+
+    /// The request without the last checks, as far as the fields allow.
+    pub fn as_entered(&self, cx: &App) -> BrirRequest {
+        let mut request = BrirRequest::default();
+        let _ = options::write(&Entered(self, cx), &mut request);
+        request
+    }
+
+    pub fn eq_found(&self) -> Option<&EqInspection> {
+        self.eq.found()
+    }
+
+    pub fn is_asking(&self) -> bool {
+        let files = [&self.room, &self.speakers, &self.headphones];
+        files.iter().any(|file| file.check.is_waiting())
+            || self.recording.is_waiting()
+            || self.signal.is_waiting()
+            || self.eq.is_waiting()
     }
 }

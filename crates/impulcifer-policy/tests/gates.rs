@@ -680,7 +680,7 @@ fn implemented_features_have_existing_tests() {
     );
 }
 
-/// ADR 0023: whatever the native screen wants from the service it asks of its
+/// ADR 0024: whatever the native screen wants from the service it asks of its
 /// `Desk`, which works beside the thread that draws. A page that called
 /// `Operations` itself would hold the window still for as long as that takes.
 #[test]

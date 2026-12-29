@@ -20,6 +20,20 @@ pub struct Request {
     pub eq: EqChoices,
 }
 
+impl Request {
+    /// What the JSON surface makes of a `start_brir` request. Looks at the
+    /// measurement folder and the EQ files.
+    pub fn from_json(request: &Value) -> Result<Self, ServiceError> {
+        decode(request)
+    }
+
+    /// The request as a job gets it, once it has passed every rule. Looks at the
+    /// same files.
+    pub fn checked(self) -> Result<Self, ServiceError> {
+        validate(self)
+    }
+}
+
 pub(crate) fn measurement_dir(dir: &str) -> Result<&str, ServiceError> {
     let dir = dir.trim();
     if Path::new(dir).is_dir() {

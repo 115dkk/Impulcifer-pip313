@@ -22,7 +22,7 @@ use crate::jobs::{self, JobNews, Jobs};
 use crate::pages::Page;
 use crate::pages::info::Info;
 use crate::pages::processing::Processing;
-use crate::pages::recorder::Recorder;
+use crate::pages::recorder::{Recorder, ShowEnd};
 use crate::pages::recovery::Recovery;
 use crate::pages::settings::{Chosen, Settings};
 use crate::strings::{Strings, t, tf};
@@ -73,6 +73,9 @@ impl Shell {
         let info = cx.new(|cx| Info::new(desk.clone(), &boot, updates.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&recorder, |_, _, cx| cx.notify()),
+            cx.subscribe(&recorder, |shell, _, _: &ShowEnd, _| {
+                shell.scroll_of(Page::Recorder).scroll_to_bottom();
+            }),
             cx.observe(&processing, |_, _, cx| cx.notify()),
             cx.observe(&recovery, |_, _, cx| cx.notify()),
             cx.observe(&settings, |_, _, cx| cx.notify()),
