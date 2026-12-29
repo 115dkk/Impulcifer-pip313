@@ -1,7 +1,7 @@
 //! Folder listings for the in-app file chooser (ADR 0020).
 
 use crate::{StorageRoot, args};
-use impulcifer_types::ipc::{self, ErrorCode};
+use impulcifer_types::{error::ServiceError, ipc::ErrorCode};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ struct Entry {
     modified_ms: Option<u64>,
 }
 
-pub(crate) fn list(request: &Value, roots: &[StorageRoot]) -> Result<Value, Value> {
+pub(crate) fn list(request: &Value, roots: &[StorageRoot]) -> Result<Value, ServiceError> {
     if !request.is_null() && !request.is_object() {
         return Err(args::invalid("Request must be an object."));
     }
@@ -53,7 +53,7 @@ pub(crate) fn list(request: &Value, roots: &[StorageRoot]) -> Result<Value, Valu
         path
     };
     let missing = || {
-        ipc::error(
+        ServiceError::new(
             ErrorCode::FileNotFound,
             "Folder does not exist.",
             json!({"path":path}),
@@ -126,14 +126,14 @@ pub(crate) fn list(request: &Value, roots: &[StorageRoot]) -> Result<Value, Valu
     }))
 }
 
-fn read_error(path: &Path, error: std::io::Error) -> Value {
+fn read_error(path: &Path, error: std::io::Error) -> ServiceError {
     let denied = error.kind() == std::io::ErrorKind::PermissionDenied;
     let details = if denied {
         json!({"kind":"access_denied","path":path})
     } else {
         json!({"path":path})
     };
-    ipc::error(
+    ServiceError::new(
         ErrorCode::InvalidRequest,
         "The folder cannot be read.",
         details,

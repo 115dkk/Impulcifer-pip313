@@ -149,15 +149,7 @@ pub fn error(
     details: Value,
     retryable: bool,
 ) -> Value {
-    json!({
-        "ok": false,
-        "error": {
-            "code": code,
-            "message": message.into(),
-            "details": details,
-            "retryable": retryable,
-        }
-    })
+    crate::error::ServiceError::new(code, message, details, retryable).envelope()
 }
 
 #[cfg(test)]

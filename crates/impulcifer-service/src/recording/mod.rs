@@ -10,7 +10,7 @@ pub mod session;
 pub mod sweep;
 
 use impulcifer_jobs::registry::JobFailure;
-use impulcifer_types::ipc::{self, ErrorCode};
+use impulcifer_types::{error::ServiceError, ipc::ErrorCode};
 use serde_json::{Value, json};
 
 #[derive(Debug, thiserror::Error)]
@@ -39,7 +39,10 @@ impl RecordingError {
         }
     }
     pub fn envelope(&self) -> Value {
-        ipc::error(
+        self.service_error().envelope()
+    }
+    fn service_error(&self) -> ServiceError {
+        ServiceError::new(
             self.code,
             &self.message,
             self.details.clone(),
@@ -47,9 +50,11 @@ impl RecordingError {
         )
     }
     pub fn failure(self) -> JobFailure {
-        JobFailure {
-            error: self.envelope()["error"].clone(),
-            cancelled: false,
-        }
+        self.service_error().into()
+    }
+}
+impl From<RecordingError> for ServiceError {
+    fn from(error: RecordingError) -> Self {
+        error.service_error()
     }
 }

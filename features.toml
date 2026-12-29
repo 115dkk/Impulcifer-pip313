@@ -123,6 +123,93 @@ tests = ["impulcifer-policy::app_scripts_opt_into_type_checking"]
 note = "every 3.x script (apps/impulcifer-app/ui, src, tests/app_smoke/driver.js) carries // @ts-check and is covered by apps/impulcifer-app/tsconfig.json; the js job of rust.yml runs tsc --checkJs with the pinned TypeScript and the node contract tests (ADR 0003)"
 
 [[feature]]
+id = "app.startup_choice"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-app::startup_choice_follows_argument_marker_setting_default", "impulcifer-app::startup_returns_to_tauri_after_a_native_start_without_a_frame"]
+
+[[feature]]
+id = "native.desk"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_overtaken_answer_never_arrives", "impulcifer-native::a_panic_of_the_service_is_an_error_and_the_desk_works_on", "impulcifer-native::pages_change_while_the_devices_are_still_being_listed", "impulcifer-policy::only_the_desk_of_the_native_screen_names_operations"]
+note = "ADR 0024: every request of the native screen runs on the background executor; the crate's clippy.toml forbids file, process and waiting calls elsewhere"
+
+[[feature]]
+id = "native.skins"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::a_recording_and_every_input_outlive_skin_theme_and_language"]
+note = "Stable (tabs) and Studio (sidebar and cards), after the 2.x CustomTkinter screen, arrange one set of pages"
+
+[[feature]]
+id = "native.recording"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_output_with_too_few_channels_is_asked_about", "impulcifer-native::the_target_of_a_recording_follows_the_folder_that_was_picked", "impulcifer-native::the_recording_page_fills_every_field_of_a_recording", "impulcifer-native::a_recording_stays_the_one_it_was_started_as"]
+
+[[feature]]
+id = "native.guided_recording"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::a_guided_step_counts_down_and_records_its_speakers"]
+note = "the head-turn plans of the service (impulcifer-types/src/guided.rs) as a list of steps with an instruction, a countdown and the checks of each step"
+
+[[feature]]
+id = "native.processing"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli", "impulcifer-native::an_untouched_page_asks_for_nothing_but_the_defaults", "impulcifer-native::the_page_reaches_every_field_of_a_job_and_sends_only_what_it_offers", "impulcifer-native::the_same_choices_make_the_request_of_the_tauri_page", "impulcifer-native::an_assignment_outlives_its_file_being_put_away"]
+note = "every option stands in one table (options.rs); an option that is not offered is not sent, and a field of the service that no option writes fails a test"
+
+[[feature]]
+id = "native.checks_before_a_job"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_answer_about_another_folder_is_never_shown", "impulcifer-native::an_unchanged_assignment_is_the_one_of_the_service"]
+note = "measurement files, one long recording, EQ files and the test signal are read as they are named; what was found stands below the field, and measurements and sweeps are assigned to speakers in a dialog"
+
+[[feature]]
+id = "native.close_during_a_job"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::closing_the_window_during_a_job_asks_first", "impulcifer-native::closing_waits_for_a_job_that_cannot_be_stopped"]
+note = "a job that can be cancelled is, and the app ends with it; an update or a recovery is waited for; closing once more waits for neither"
+
+[[feature]]
+id = "native.withdraw_a_start"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::a_start_can_be_withdrawn_from_the_press_on", "impulcifer-service::quick_operations_answer_while_a_device_list_hangs"]
+note = "every start_* of Operations takes a token: once it is cancelled no job begins, and one that had begun by then is cancelled at once"
+
+[[feature]]
+id = "native.report"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli"]
+note = "what a finished BRIR measured: ear timing, bass lost to the crop, averaged headphone recordings; sentences first, then the numbers per speaker and ear (report.rs)"
+
+[[feature]]
+id = "native.output_recovery"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::only_the_plan_of_now_can_be_restored"]
+
+[[feature]]
+id = "native.catalogue"
+kind = "i18n"
+status = "implemented"
+tests = ["impulcifer-native::every_text_of_the_screen_is_in_the_catalogue_of_every_language", "impulcifer-native::translated_errors_are_still_worded_so_by_the_service"]
+
+[[feature]]
+id = "native.data_dir"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::bundled_data_is_found_on_each_system"]
+note = "the data folder of an installed app is found as in the Tauri shell, without Tauri"
+
+[[feature]]
 id = "app.no_console_window"
 kind = "app"
 status = "implemented"
@@ -224,7 +311,22 @@ tests = ["impulcifer-service::ipc_set_skin_shape"]
 id = "ipc.set_frontend"
 kind = "ipc"
 status = "implemented"
-tests = ["impulcifer-service::ipc_set_frontend_shape"]
+tests = ["impulcifer-service::ipc_set_frontend_shape", "impulcifer-service::native_frontend_survives_a_settings_round_trip", "impulcifer-service::saved_frontend_reads_the_raw_text_without_writing"]
+note = "webview, ctk (kept for 2.x settings) and native (ADR 0024)"
+
+[[feature]]
+id = "service.typed_operations"
+kind = "service"
+status = "implemented"
+tests = ["impulcifer-service::typed_and_json_requests_reach_the_pipeline_as_the_same_config", "impulcifer-service::typed_and_json_brir_requests_do_the_same_work", "impulcifer-service::typed_brir_requests_pass_the_request_rules", "impulcifer-service::typed_recording_requests_pass_the_request_rules", "impulcifer-service::typed_recording_ends_in_a_typed_result", "impulcifer-service::typed_update_is_staged_and_applied", "impulcifer-service::typed_reads_agree_with_the_json_surface", "impulcifer-service::quick_operations_answer_while_a_device_list_hangs"]
+note = "ADR 0024: Operations starts and reads jobs with Rust types; the JSON surface decodes its request and calls the same functions, so every request rule holds for both"
+
+[[feature]]
+id = "jobs.change_signal"
+kind = "service"
+status = "implemented"
+tests = ["impulcifer-jobs::slow_subscriber_neither_slows_a_job_of_10000_events_nor_misses_its_end", "impulcifer-jobs::every_subscriber_learns_of_start_cancel_and_end", "impulcifer-jobs::subscriber_dropped_or_panicking_mid_job_is_harmless", "impulcifer-jobs::dropped_subscription_is_removed_from_the_registry"]
+note = "ADR 0024: a subscriber awaits one coalesced signal and reads the journal after its last sequence number; no runtime, no per-event channel"
 
 [[feature]]
 id = "ipc.get_system_info"

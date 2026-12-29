@@ -8,7 +8,7 @@ pub mod velopack;
 
 use crate::{HostAdapter, args, recording::request::optional_string};
 use impulcifer_jobs::registry::{JobContext, JobFailure};
-use impulcifer_types::ipc::{self, ErrorCode};
+use impulcifer_types::{error::ServiceError, ipc::ErrorCode};
 use install_kind::InstallKind;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -79,20 +79,41 @@ impl UpdateOptions {
     }
 }
 
+/// The release to install: `latest_version` and `download_url` of a
+/// [`check::UpdateInfo`]. An empty link is allowed where the install kind does
+/// not need one.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub latest_version: String,
     pub download_url: String,
 }
 
+impl Request {
+    pub(crate) fn validated(self) -> Result<Self, ServiceError> {
+        let latest_version = self.latest_version.trim();
+        if latest_version.is_empty() {
+            return Err(args::invalid("latest_version is required."));
+        }
+        Ok(Self {
+            latest_version: latest_version.to_owned(),
+            download_url: self.download_url.trim().to_owned(),
+        })
+    }
+}
+
 pub fn validate(request: &Value) -> Result<Request, Value> {
+    decode(request).map_err(|error| error.envelope())
+}
+
+pub(crate) fn decode(request: &Value) -> Result<Request, ServiceError> {
     if !request.is_object() {
         return Err(args::invalid("Request must be an object."));
     }
-    Ok(Request {
-        latest_version: optional_string(&request["latest_version"])
-            .ok_or_else(|| args::invalid("latest_version is required."))?,
+    Request {
+        latest_version: optional_string(&request["latest_version"]).unwrap_or_default(),
         download_url: optional_string(&request["download_url"]).unwrap_or_default(),
-    })
+    }
+    .validated()
 }
 
 type Apply = Box<dyn FnOnce() -> Result<(), String> + Send>;
@@ -151,28 +172,24 @@ impl UpdateState {
                 }
             }
         })()
-        .map_err(|message| JobFailure {
-            error: failure(message)["error"].clone(),
-            cancelled: false,
-        })?;
+        .map_err(failure)?;
         *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = outcome.1;
         Ok(outcome.0)
     }
 
-    pub fn apply(&self) -> Result<Value, Value> {
+    pub fn apply(&self) -> Result<(), ServiceError> {
         let apply = self
             .pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
             .ok_or_else(|| args::invalid("No staged update to apply."))?;
-        apply().map_err(failure)?;
-        Ok(json!({"restarting":true}))
+        apply().map_err(failure)
     }
 }
 
-fn failure(message: String) -> Value {
-    ipc::error(ErrorCode::UpdateFailed, message, json!({}), true)
+fn failure(message: String) -> ServiceError {
+    ServiceError::new(ErrorCode::UpdateFailed, message, json!({}), true)
 }
 
 pub fn restart_result() -> Value {

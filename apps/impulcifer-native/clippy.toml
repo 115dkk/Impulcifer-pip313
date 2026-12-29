@@ -1,0 +1,35 @@
+# One thread draws the window, and whatever makes it wait makes the window stand
+# still. Everything slow goes through `Desk`, which works beside that thread. A
+# module that does such work itself says so once, at its top.
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "the window stands still" },
+    { path = "std::process::Command::new", reason = "the app starts no programs" },
+    { path = "std::fs::read", reason = "read files beside the window" },
+    { path = "std::fs::read_to_string", reason = "read files beside the window" },
+    { path = "std::fs::read_dir", reason = "read folders beside the window" },
+    { path = "std::fs::write", reason = "write files beside the window" },
+    { path = "std::fs::copy", reason = "copy files beside the window" },
+    { path = "std::fs::rename", reason = "move files beside the window" },
+    { path = "std::fs::remove_file", reason = "delete files beside the window" },
+    { path = "std::fs::remove_dir_all", reason = "delete folders beside the window" },
+    { path = "std::fs::create_dir_all", reason = "make folders beside the window" },
+    { path = "std::fs::metadata", reason = "a folder on a network can take long to answer" },
+    { path = "std::fs::canonicalize", reason = "a folder on a network can take long to answer" },
+    { path = "std::fs::File::open", reason = "read files beside the window" },
+    { path = "std::fs::File::create", reason = "write files beside the window" },
+    { path = "std::fs::OpenOptions::open", reason = "open files beside the window" },
+    { path = "std::path::Path::exists", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::try_exists", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::is_file", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::is_dir", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::canonicalize", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::metadata", reason = "a folder on a network can take long to answer" },
+    { path = "std::path::Path::read_dir", reason = "read folders beside the window" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "the window stands still until something comes" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "the window stands still until something comes" },
+    { path = "std::thread::JoinHandle::join", reason = "the window stands still until the thread has ended" },
+]

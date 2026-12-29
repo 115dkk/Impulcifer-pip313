@@ -2,6 +2,7 @@
 
 //! Output recovery by channel identity only (core/brir_recovery.py).
 //! Existing sources are validated before staging any new PCM_32 outputs.
+use crate::args::invalid;
 use impulcifer_dsp::hrir::compact_tracks;
 use impulcifer_io::{
     IoError, Wav,
@@ -14,7 +15,8 @@ use impulcifer_types::{
         HESUVI_TRACK_ORDER, HEXADECAGONAL_TRACK_ORDER, SPEAKER_NAMES, base_channel_count,
         track_name,
     },
-    ipc::{self, ErrorCode},
+    error::ServiceError,
+    ipc::ErrorCode,
     layouts::{IMMERSIVE_LAYOUTS, ImmersiveLayout},
 };
 use serde::{Deserialize, Serialize};
@@ -27,23 +29,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RecoveryErrorCode {
-    InvalidDirectory,
-    NoRecoverySource,
-    AmbiguousSource,
-    InvalidWav,
-    InvalidChannelMap,
-    InvalidChannelCount,
-    NonSilentLfe,
-    SampleRateMismatch,
-    SampleCountMismatch,
-    SourceMismatch,
-    AllChannelsSilent,
-    OutputConflict,
-    OutputWriteFailed,
-}
+pub use impulcifer_types::error::RecoveryErrorCode;
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
@@ -61,19 +47,21 @@ impl RecoveryError {
         }
     }
     pub(crate) fn failure(self) -> JobFailure {
-        JobFailure {
-            error: json!({"code":self.code,"message":self.message,"details":self.details,"retryable":false}),
-            cancelled: false,
-        }
+        ServiceError::from(self).into()
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+impl From<RecoveryError> for ServiceError {
+    fn from(error: RecoveryError) -> Self {
+        Self::new(error.code, error.message, error.details, false)
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecoveryOptions {
     pub include_hangloose: bool,
     pub remove_silent_channels: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryResult {
     pub source_kind: String,
     pub source_path: String,
@@ -84,14 +72,14 @@ pub struct RecoveryResult {
     pub created_files: Vec<String>,
     pub existing_files: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedFile {
     pub path: String,
     pub kind: String,
     pub channels: usize,
     pub speaker: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryPlan {
     pub source_kind: String,
     pub source_path: String,
@@ -104,8 +92,24 @@ pub struct RecoveryPlan {
     pub hangloose_dir: Option<String>,
 }
 
-pub(crate) fn validate_request(raw: &Value) -> Result<(PathBuf, RecoveryOptions), Value> {
-    let invalid = |message| ipc::error(ErrorCode::InvalidRequest, message, json!({}), false);
+/// The folder rule of planning and starting a recovery.
+pub(crate) fn validate_directory(path: &str) -> Result<PathBuf, ServiceError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(invalid("dir_path must be a directory path."));
+    }
+    if !Path::new(path).is_dir() {
+        return Err(ServiceError::new(
+            ErrorCode::FileNotFound,
+            "Recovery directory does not exist.",
+            json!({"path":path}),
+            false,
+        ));
+    }
+    Ok(PathBuf::from(path))
+}
+
+pub(crate) fn decode_request(raw: &Value) -> Result<(PathBuf, RecoveryOptions), ServiceError> {
     let object = raw
         .as_object()
         .ok_or_else(|| invalid("Output recovery request must be an object."))?;
@@ -117,42 +121,24 @@ pub(crate) fn validate_request(raw: &Value) -> Result<(PathBuf, RecoveryOptions)
         .collect();
     unknown.sort();
     if !unknown.is_empty() {
-        return Err(ipc::error(
+        return Err(ServiceError::new(
             ErrorCode::InvalidRequest,
             "Unknown output recovery fields.",
             json!({"fields":unknown}),
             false,
         ));
     }
-    let path = raw["dir_path"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid("dir_path must be a directory path."))?;
-    if !Path::new(path).is_dir() {
-        return Err(ipc::error(
-            ErrorCode::FileNotFound,
-            "Recovery directory does not exist.",
-            json!({"path":path}),
-            false,
-        ));
-    }
+    let path = validate_directory(raw["dir_path"].as_str().unwrap_or(""))?;
     let boolean = |key: &str| {
         object.get(key).map_or(Ok(false), |v| {
-            v.as_bool().ok_or_else(|| {
-                ipc::error(
-                    ErrorCode::InvalidRequest,
-                    format!("{key} must be a boolean."),
-                    json!({}),
-                    false,
-                )
-            })
+            v.as_bool()
+                .ok_or_else(|| invalid(format!("{key} must be a boolean.")))
         })
     };
     let remove_silent_channels = boolean("remove_silent_channels")?;
     let include_hangloose = boolean("include_hangloose")?;
     Ok((
-        PathBuf::from(path),
+        path,
         RecoveryOptions {
             include_hangloose,
             remove_silent_channels,
@@ -1490,6 +1476,10 @@ fn casefold(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use impulcifer_types::ipc;
+    fn validate_request(raw: &Value) -> Result<(PathBuf, RecoveryOptions), Value> {
+        decode_request(raw).map_err(|error| error.envelope())
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {

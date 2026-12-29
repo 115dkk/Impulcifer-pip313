@@ -23,7 +23,7 @@ IPC 메서드를 추가할 때는 다음 항목을 함께 수정합니다.
 
 ## Studio와 Stable
 
-두 스킨은 Pulse Studio의 색상 토큰과 카드·필드·칩을 공유하며 밝은 테마와 어두운 테마를 지원합니다. Studio는 사이드바와 작업 진행 카드를 사용합니다. Stable은 상단 탭과 기존 작업 모달을 유지합니다. 스킨·테마·언어 선택의 ID는 `sf-skin`, `sf-theme`, `sf-language`입니다. 3.x에는 CustomTkinter 선택 항목이 없습니다.
+두 스킨은 Pulse Studio의 색상 토큰과 카드·필드·칩을 공유하며 밝은 테마와 어두운 테마를 지원합니다. Studio는 사이드바와 작업 진행 카드를 사용합니다. Stable은 상단 탭과 기존 작업 모달을 유지합니다. 스킨·테마·언어 선택의 ID는 `sf-skin`, `sf-theme`, `sf-language`입니다. 다음에 시작할 때 쓸 화면(웹뷰 또는 네이티브)은 `sf-frontend`에서 고릅니다(ADR 0024). 이 문서는 웹뷰 화면만 다루며, 네이티브 화면은 `apps/impulcifer-native`에 있습니다.
 
 녹음 화면의 `rf-share-mode`는 bootstrap의 `capabilities.share_modes`로 채웁니다. `auto`만 있으면 선택을 비활성화하고 Windows WASAPI에서만 고정 모드를 지원한다는 안내를 표시합니다. `rf-host-api`는 요청에서 유지하되 호스트 API가 하나 이하이면 행을 숨깁니다. 고정 모드를 거부한 오류는 상태와 로그에 표시하고 Stable에서는 알림도 띄웁니다. 성공하면 실제 출력·입력 모드를 표시합니다.
 

@@ -35,6 +35,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+impulcifer-native = { path = "../impulcifer-native" }
 impulcifer-service = { path = "../../crates/impulcifer-service", features = ["native-audio"] }
 impulcifer-audio-io = { path = "../../crates/impulcifer-audio-io", features = ["native"] }
 tauri = { version = "2", features = ["devtools"] }

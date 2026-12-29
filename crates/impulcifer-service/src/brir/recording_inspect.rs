@@ -11,13 +11,15 @@ use impulcifer_dsp::sweep_import::{
     NO_SWEEP_FOUND, NOT_LOGARITHMIC_SWEEP, ReferenceSweep, locate_sweeps, trim_reference,
 };
 use impulcifer_types::config::ProcessingConfig;
-use serde_json::{Map, Value, json};
+use impulcifer_types::error::ServiceError;
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-fn text<'a>(object: &'a Map<String, Value>, field: &str) -> Result<Option<&'a str>, Value> {
+fn text(object: &Map<String, Value>, field: &str) -> Result<Option<String>, ServiceError> {
     match object.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok((!value.trim().is_empty()).then(|| value.trim())),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(invalid(format!("{field} must be a string."))),
     }
 }
@@ -85,48 +87,92 @@ fn hundredths(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-pub(crate) fn inspect(request: &Value, data: &Path) -> Result<Value, Value> {
+/// One recording of every speaker, and the sweep to look for in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordingInspection {
+    pub recording_file: String,
+    /// The sweep it was made with; without one the job's test signal is used.
+    pub recording_sweep: Option<String>,
+    pub test_signal: Option<String>,
+    pub dir_path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepReference {
+    File,
+    TestSignal,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SweepLocations {
+    pub found: usize,
+    pub starts_seconds: Vec<f64>,
+    pub sweep_seconds: f64,
+    pub fs: u32,
+    pub reference: SweepReference,
+}
+
+pub(crate) fn decode(request: &Value) -> Result<RecordingInspection, ServiceError> {
     let object = request
         .as_object()
         .ok_or_else(|| invalid("request must be an object."))?;
-    let recording_file =
-        text(object, "recording_file")?.ok_or_else(|| invalid("recording_file is required."))?;
-    let recording_sweep = text(object, "recording_sweep")?;
-    let test_signal = text(object, "test_signal")?;
-    let dir_path = text(object, "dir_path")?;
+    let recording_file = text(object, "recording_file")?.unwrap_or_default();
+    required_file(&recording_file)?;
+    Ok(RecordingInspection {
+        recording_file,
+        recording_sweep: text(object, "recording_sweep")?,
+        test_signal: text(object, "test_signal")?,
+        dir_path: text(object, "dir_path")?,
+    })
+}
 
-    let recording_path = PathBuf::from(recording_file);
-    let recording = read_recording(&recording_path).map_err(|error| error.envelope())?;
+fn required_file(path: &str) -> Result<&str, ServiceError> {
+    set(path).ok_or_else(|| invalid("recording_file is required."))
+}
+
+fn set(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+pub(crate) fn inspect(
+    request: &RecordingInspection,
+    data: &Path,
+) -> Result<SweepLocations, ServiceError> {
+    let recording_path = PathBuf::from(required_file(&request.recording_file)?);
+    let recording_sweep = request.recording_sweep.as_deref().and_then(set);
+    let test_signal = request.test_signal.as_deref().and_then(set);
+    let dir_path = request.dir_path.as_deref().and_then(set);
+    let recording = read_recording(&recording_path)?;
     if recording.tracks.len() < 2 {
         return Err(BrirError::Unsupported(
             "brir_recording_file must have at least two tracks".into(),
         )
-        .envelope());
+        .into());
     }
 
     let (reference, reference_kind, reference_path) = if let Some(sweep) = recording_sweep {
         let path = PathBuf::from(sweep);
-        let reference =
-            read_sweep_reference(&path, recording.sample_rate).map_err(|error| error.envelope())?;
-        (reference, "file", path)
+        let reference = read_sweep_reference(&path, recording.sample_rate)?;
+        (reference, SweepReference::File, path)
     } else {
-        let dir = measurement_dir(dir_path).map_err(|error| error.envelope())?;
+        let dir = measurement_dir(dir_path)?;
         let (reference, path) =
-            test_signal_reference(&dir, test_signal, data, recording.sample_rate)
-                .map_err(|error| error.envelope())?;
-        (reference, "test_signal", path)
+            test_signal_reference(&dir, test_signal, data, recording.sample_rate)?;
+        (reference, SweepReference::TestSignal, path)
+    };
+    let located = |starts_seconds: Vec<f64>| SweepLocations {
+        found: starts_seconds.len(),
+        starts_seconds,
+        sweep_seconds: hundredths(reference.samples.len() as f64 / f64::from(reference.fs)),
+        fs: recording.sample_rate,
+        reference: reference_kind,
     };
 
     let locations = match locate_sweeps(&recording.tracks[0], &recording.tracks[1], &reference) {
         Ok(locations) => locations,
         Err(impulcifer_dsp::DspError::InvalidArgument(message)) if message == NO_SWEEP_FOUND => {
-            return Ok(json!({
-                "found": 0,
-                "starts_seconds": [],
-                "sweep_seconds": hundredths(reference.samples.len() as f64 / f64::from(reference.fs)),
-                "fs": recording.sample_rate,
-                "reference": reference_kind,
-            }));
+            return Ok(located(Vec::new()));
         }
         Err(impulcifer_dsp::DspError::InvalidArgument(message))
             if message == NOT_LOGARITHMIC_SWEEP =>
@@ -134,20 +180,14 @@ pub(crate) fn inspect(request: &Value, data: &Path) -> Result<Value, Value> {
             return Err(BrirError::RecordingSweepFile {
                 path: reference_path,
             }
-            .envelope());
+            .into());
         }
-        Err(error) => return Err(BrirError::Unsupported(error.to_string()).envelope()),
+        Err(error) => return Err(BrirError::Unsupported(error.to_string()).into()),
     };
-    let starts_seconds: Vec<_> = locations
+    let starts_seconds = locations
         .picks
         .iter()
         .map(|pick| hundredths(*pick as f64 / f64::from(recording.sample_rate)))
         .collect();
-    Ok(json!({
-        "found": locations.picks.len(),
-        "starts_seconds": starts_seconds,
-        "sweep_seconds": hundredths(reference.samples.len() as f64 / f64::from(reference.fs)),
-        "fs": recording.sample_rate,
-        "reference": reference_kind,
-    }))
+    Ok(located(starts_seconds))
 }

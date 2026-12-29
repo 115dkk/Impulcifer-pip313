@@ -16,6 +16,9 @@ on:
       - "unsafe-budget.toml"
       - "crates/**"
       - "apps/**"
+      - "vendor/**"
+      - ".cargo/**"
+      - "tests/app_smoke/native_start.py"
       - ".github/workflows/rust.yml"
   pull_request:
     branches: [ master ]
@@ -27,6 +30,9 @@ on:
       - "unsafe-budget.toml"
       - "crates/**"
       - "apps/**"
+      - "vendor/**"
+      - ".cargo/**"
+      - "tests/app_smoke/native_start.py"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
 
@@ -50,6 +56,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             librsvg2-dev libasound2-dev patchelf
 
       - name: Install toolchain (rust-toolchain.toml)
@@ -130,7 +137,9 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config nodejs \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libasound2-dev patchelf
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            librsvg2-dev libasound2-dev patchelf \
+            python3 xvfb xauth imagemagick mesa-vulkan-drivers fonts-noto-cjk
           dpkg -s libc6 | grep -E '^(Version|Architecture)'
 
       - uses: actions/checkout@v5
@@ -178,6 +187,30 @@ jobs:
       - name: cargo test --doc
         if: runner.os != 'Linux'
         run: cargo test --workspace --doc
+
+      # ADR 0024: the test build of the app, started with its native screen. The
+      # runners have no graphics card, so Linux takes Mesa's Vulkan in software.
+      - name: The native screen shows its first frame (Linux)
+        if: runner.os == 'Linux'
+        run: >
+          runuser -u tester -- env HOME="$HOME" PATH="$PATH"
+          xvfb-run -a -s "-screen 0 1280x900x24"
+          python3 tests/app_smoke/native_start.py
+          --exe target/debug/impulcifer-app --shots target/native-start
+
+      - name: The native screen shows its first frame
+        if: runner.os != 'Linux'
+        run: >
+          python3 tests/app_smoke/native_start.py
+          --exe target/debug/impulcifer-app --shots target/native-start
+
+      - name: Upload pictures of the native screen
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-start-${{ runner.os }}
+          path: target/native-start
+          if-no-files-found: ignore
 
   wheel:
     name: python wheel (${{ matrix.os }})

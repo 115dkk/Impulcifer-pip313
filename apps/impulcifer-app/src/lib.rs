@@ -22,6 +22,8 @@ mod dialog;
 mod paths;
 mod smoke;
 #[cfg(not(target_os = "android"))]
+mod startup;
+#[cfg(not(target_os = "android"))]
 mod updater;
 
 use std::sync::Arc;
@@ -328,11 +330,19 @@ fn build_service(app: &tauri::App, host: TauriHost) -> ImpulciferService {
     )
 }
 
-/// Runs the app. On Android this is the entry point the activity calls.
+/// Runs the app: the Tauri shell, or the native screen where the person chose it
+/// (ADR 0024). On Android this is the entry point the activity calls.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
     velopack::VelopackApp::build().run();
+    #[cfg(not(target_os = "android"))]
+    let native_failed = match startup::from_environment() {
+        startup::Start::Native(marker) => {
+            return impulcifer_native::run(|| marker.clear());
+        }
+        startup::Start::Webview { native_failed } => native_failed,
+    };
     let smoke = smoke::SmokeConfig::from_environment()
         .expect("invalid smoke startup configuration")
         .map(Arc::new);
@@ -401,6 +411,11 @@ pub fn run() {
                 let _ = config;
             }
             builder = builder.initialization_script(BRIDGE_JS);
+            #[cfg(not(target_os = "android"))]
+            if native_failed {
+                builder = builder
+                    .initialization_script("window.__impulciferNativeFailed = true;");
+            }
             if let Some(driver) = smoke.as_ref().and_then(|config| config.driver.as_ref()) {
                 builder = builder.initialization_script(driver);
             }

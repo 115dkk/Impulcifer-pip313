@@ -45,6 +45,13 @@ async function changeSkin(code) {
   showSkinDescription();
 }
 
+/* The screen the next start opens (ADR 0024); this one stays. */
+/** @param {string} code */
+async function changeFrontend(code) {
+  const response = await api().set_frontend(code);
+  if (!response.ok) appendLog(errorText(response));
+}
+
 /* The line under the skin choice describes the chosen skin. */
 function showSkinDescription() {
   $("sf-skin-desc").textContent = t(state.skin === "stable" ? "tooltip_skin_stable" : "tooltip_skin_studio");
@@ -63,6 +70,9 @@ function bootSettings(data) {
     applySkin(data.ui.skin);
     showSkinDescription();
   }
+  // 2.x may have left "ctk", which opens this screen.
+  const frontend = document.getElementById("sf-frontend");
+  if (frontend instanceof HTMLSelectElement) frontend.value = data.ui.frontend === "native" ? "native" : "webview";
 }
 
 /* First run: ask for the language before anything else (CTk parity). */
@@ -71,6 +81,8 @@ function readySettings(data) {
   if (data.ui && data.ui.first_run) {
     showFirstRunLanguageModal(data.ui.languages || []);
   }
+  // The shell sets this after a native start that showed no window.
+  if (window.__impulciferNativeFailed) noticeDialog(t("message_native_failed"));
 }
 
 /* ------------------------------------------------------------------ info */
@@ -179,6 +191,7 @@ function wireSettings() {
     if (path) api().open_path(parentFolder(path));
   });
   document.getElementById("sf-skin")?.addEventListener("change", () => changeSkin(val("sf-skin")));
+  document.getElementById("sf-frontend")?.addEventListener("change", () => changeFrontend(val("sf-frontend")));
   el("sf-theme", HTMLSelectElement).addEventListener("change", () => changeTheme(val("sf-theme")));
   el("sf-language", HTMLSelectElement).addEventListener("change", () => changeLanguage(val("sf-language")));
 }

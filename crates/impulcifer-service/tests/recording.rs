@@ -1518,3 +1518,42 @@ fn recording_generated_headphones_have_no_sidecar_and_speaker_mono_stays_mono() 
         }
     }
 }
+
+#[test]
+fn typed_recording_ends_in_a_typed_result() {
+    use impulcifer_service::operations::*;
+    let temp = Temp::new();
+    let svc = service(&temp, Box::new(FakeBackend::default()));
+    let operations = svc.operations();
+    let source = RecordingSource::Sweep(SweepSpec {
+        fs: 8000,
+        duration: 1.0,
+        speakers: vec!["FL".into(), "FC".into(), "TFL".into()],
+        tracks: "7.1.4".into(),
+    });
+    let mut options = RecordingOptions::new(Mode::Speakers, source, temp.0.to_str().unwrap());
+    options.channel_order = ChannelOrder::Standard;
+    options.confirm_warnings = true;
+    let id = operations
+        .start_recording(options, &CancelToken::new())
+        .unwrap()
+        .job_id;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let job = loop {
+        let job = operations.job(&id).unwrap();
+        if job.status.is_terminal() {
+            break job;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let Some(JobResult::Recording(result)) = job.result else {
+        panic!("{:?} {:?}", job.result, job.error);
+    };
+    assert_eq!(result.mode, Mode::Speakers);
+    assert_eq!(result.summary.unwrap().sample_rate, 8000);
+    assert_eq!(result.output_channels.unwrap().missing, ["TFL"]);
+    assert_eq!(result.warnings.len(), 1);
+    assert_eq!(result.measurements.len(), 3);
+    assert!(result.sidecar_path.is_some());
+}

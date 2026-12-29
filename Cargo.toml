@@ -1,11 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/impulcifer-app"]
+members = ["crates/*", "apps/*"]
+# Patched copies of upstream crates (vendor/README.md): dependencies, never members.
+exclude = ["vendor"]
 
 [workspace.package]
-version = "3.26.0"
+version = "3.27.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/115dkk/Impulcifer-pip313"
 

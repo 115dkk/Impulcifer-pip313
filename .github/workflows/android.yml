@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           tree=$(cargo tree -p impulcifer-app --target aarch64-linux-android -e normal,build --prefix none --format '{p}' | sort -u)
           echo "$tree" | grep -E '^(tauri|wry|impulcifer-[a-z-]+) ' || true
-          found=$(echo "$tree" | grep -E '^(cpal|impulcifer-sys-win|coreaudio-rs|coreaudio-sys|wasapi|alsa|alsa-sys|oboe|oboe-sys|dark-light|tauri-plugin-dialog|tauri-plugin-updater|velopack) ' || true)
+          found=$(echo "$tree" | grep -E '^(cpal|impulcifer-sys-win|coreaudio-rs|coreaudio-sys|wasapi|alsa|alsa-sys|oboe|oboe-sys|dark-light|tauri-plugin-dialog|tauri-plugin-updater|velopack|gpui[a-z_-]*|impulcifer-native) ' || true)
           if [ -n "$found" ]; then
             echo "::error::desktop-only crates reached the Android build:"
             echo "$found"

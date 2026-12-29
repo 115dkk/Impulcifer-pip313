@@ -17,6 +17,44 @@ pub const LANGUAGES: [(&str, &str); 9] = [
     ("ru", "Русский"),
 ];
 
+/// A setting with a fixed set of saved names.
+macro_rules! choice {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $text),+ }
+            }
+            pub fn parse(text: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|choice| choice.as_str() == text)
+            }
+        }
+    };
+}
+choice!(Theme { Dark = "dark", Light = "light", System = "system" });
+choice!(Skin { Stable = "stable", Studio = "studio" });
+choice!(
+    /// The screen the app starts with. `Ctk` is what 2.x saved for a screen 3.x
+    /// does not have; the app treats it as `Webview` (ADR 0024).
+    Frontend { Webview = "webview", Ctk = "ctk", Native = "native" }
+);
+
+/// The preferences without the catalogue, which is large and changes only with
+/// the language. A saved value this version does not know reads as the default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    /// A code of [`LANGUAGES`].
+    pub language: String,
+    pub theme: Theme,
+    pub skin: Skin,
+    pub frontend: Frontend,
+    /// The language has not been chosen yet.
+    pub first_run: bool,
+}
+
 pub struct Settings {
     path: PathBuf,
     values: Map<String, Value>,
@@ -93,20 +131,42 @@ impl Settings {
         self.save();
     }
 
-    pub fn payload(&mut self) -> Value {
-        self.load();
-        let language = normalize_language(
+    fn language(&self) -> String {
+        normalize_language(
             self.values
                 .get("language")
                 .and_then(Value::as_str)
                 .unwrap_or("en"),
-        );
+        )
+    }
+
+    fn first_run(&self) -> bool {
+        !truthy(self.values.get("language_selected").unwrap_or(&Value::Null))
+    }
+
+    pub fn preferences(&mut self) -> Preferences {
+        self.load();
+        let saved = |key: &str| self.values.get(key).and_then(Value::as_str);
+        Preferences {
+            language: self.language(),
+            theme: saved("theme").and_then(Theme::parse).unwrap_or(Theme::Dark),
+            skin: saved("skin").and_then(Skin::parse).unwrap_or(Skin::Stable),
+            frontend: saved("frontend")
+                .and_then(Frontend::parse)
+                .unwrap_or(Frontend::Webview),
+            first_run: self.first_run(),
+        }
+    }
+
+    pub fn payload(&mut self) -> Value {
+        self.load();
+        let language = self.language();
         json!({
             "language": language,
             "theme": self.values.get("theme").cloned().unwrap_or(json!("dark")),
             "skin": self.values.get("skin").cloned().unwrap_or(json!("stable")),
             "frontend": self.values.get("frontend").cloned().unwrap_or(json!("webview")),
-            "first_run": !truthy(self.values.get("language_selected").unwrap_or(&Value::Null)),
+            "first_run": self.first_run(),
             "languages": LANGUAGES.iter().map(|(code, name)| json!({"code":code,"name":name})).collect::<Vec<_>>(),
             "strings": strings(&language),
         })
@@ -195,6 +255,15 @@ pub fn saved_language(path: &Path) -> String {
                 .map(normalize_language)
         })
         .unwrap_or_else(|| "en".into())
+}
+
+/// The raw "frontend" text of a settings file, or `None` when the file or the
+/// key is absent or unreadable. Read-only, like [`saved_language`]: the app
+/// picks its screen with it before any service exists.
+pub fn saved_frontend(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let values: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+    values.get("frontend")?.as_str().map(str::to_owned)
 }
 
 /// The merged catalogue for a language: the 2.x English base, the 2.x locale,
@@ -322,6 +391,26 @@ mod tests {
             if !overlay.contains_key(key) {
                 assert_eq!(merged.get(key), Some(value), "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn saved_frontend_reads_the_raw_text_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(saved_frontend(&path), None);
+        assert!(!path.exists());
+        for (text, expected) in [
+            ("not json", None),
+            ("{}", None),
+            (r#"{"frontend":1}"#, None),
+            (r#"{"frontend":"native"}"#, Some("native")),
+            (r#"{"frontend":"ctk"}"#, Some("ctk")),
+            (r#"{"frontend":"later"}"#, Some("later")),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(saved_frontend(&path).as_deref(), expected, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
 

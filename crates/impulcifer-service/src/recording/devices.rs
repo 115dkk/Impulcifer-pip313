@@ -6,8 +6,10 @@ use super::{
 use impulcifer_types::{
     audio::{AudioBackend, Endpoint},
     constants::{hdmi_track_order, sweep_track_order},
+    error::ServiceError,
     ipc::ErrorCode,
 };
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 fn endpoints(backend: &dyn AudioBackend) -> Result<Vec<Endpoint>, RecordingError> {
@@ -27,7 +29,40 @@ pub fn list_audio_devices(
     backend: &dyn AudioBackend,
     host_api: Option<&str>,
 ) -> Result<Value, Value> {
-    let endpoints = endpoints(backend).map_err(|e| e.envelope())?;
+    audio_devices(backend, host_api)
+        .map(|devices| json!(devices))
+        .map_err(|error| error.envelope())
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AudioDevices {
+    pub host_apis: Vec<String>,
+    pub devices: Vec<AudioDevice>,
+    #[serde(serialize_with = "index_or_minus_one")]
+    pub default_input_index: Option<usize>,
+    #[serde(serialize_with = "index_or_minus_one")]
+    pub default_output_index: Option<usize>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AudioDevice {
+    /// Position among every device of every host API, whatever the filter.
+    pub index: usize,
+    pub name: String,
+    pub host_api: String,
+    pub max_input_channels: u16,
+    pub max_output_channels: u16,
+    pub hdmi: bool,
+}
+fn index_or_minus_one<S: Serializer>(
+    index: &Option<usize>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_i64(index.map_or(-1, |index| index as i64))
+}
+pub(crate) fn audio_devices(
+    backend: &dyn AudioBackend,
+    host_api: Option<&str>,
+) -> Result<AudioDevices, ServiceError> {
+    let endpoints = endpoints(backend)?;
     let mut apis = Vec::new();
     for ep in &endpoints {
         if !apis.contains(&ep.host_api) {
@@ -38,26 +73,37 @@ pub fn list_audio_devices(
     if let Some(api) = filter
         && !apis.iter().any(|a| a == api)
     {
-        return Err(host_error(api).envelope());
+        return Err(host_error(api).into());
     }
     let index = |input| {
-        endpoints
-            .iter()
-            .position(|e| {
-                if input {
-                    e.is_default_input
-                } else {
-                    e.is_default_output
-                }
-            })
-            .map(|i| i as i64)
-            .unwrap_or(-1)
+        endpoints.iter().position(|e| {
+            if input {
+                e.is_default_input
+            } else {
+                e.is_default_output
+            }
+        })
     };
     let hdmi = hdmi_outputs();
-    let devices:Vec<_>=endpoints.iter().enumerate().filter(|(_,e)|filter.is_none_or(|a|a==e.host_api)).map(|(i,e)|json!({"index":i,"name":e.name,"host_api":e.host_api,"max_input_channels":e.max_input_channels,"max_output_channels":e.max_output_channels,"hdmi":hdmi.contains(&e.name)})).collect();
-    Ok(
-        json!({"host_apis":apis,"devices":devices,"default_input_index":index(true),"default_output_index":index(false)}),
-    )
+    let devices = endpoints
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| filter.is_none_or(|a| a == e.host_api))
+        .map(|(index, e)| AudioDevice {
+            index,
+            name: e.name.clone(),
+            host_api: e.host_api.clone(),
+            max_input_channels: e.max_input_channels,
+            max_output_channels: e.max_output_channels,
+            hdmi: hdmi.contains(&e.name),
+        })
+        .collect();
+    Ok(AudioDevices {
+        host_apis: apis,
+        devices,
+        default_input_index: index(true),
+        default_output_index: index(false),
+    })
 }
 pub fn resolve_devices(
     backend: &dyn AudioBackend,

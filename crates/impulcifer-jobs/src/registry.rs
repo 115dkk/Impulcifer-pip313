@@ -8,7 +8,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::signal::{JobSubscription, Subscribers};
+
 use impulcifer_types::audio::CancelToken;
+use impulcifer_types::error::ServiceError;
 use impulcifer_types::ipc::ErrorCode;
 use impulcifer_types::job::{
     JobEvent, JobEventKind, JobKind, JobSnapshot, JobStatus, MAX_JOB_EVENTS,
@@ -18,6 +21,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Default)]
 pub struct JobRegistry {
     inner: Arc<Mutex<Inner>>,
+    subscribers: Subscribers,
 }
 
 #[derive(Default)]
@@ -55,6 +59,15 @@ pub struct JobFailure {
     pub cancelled: bool,
 }
 
+impl From<ServiceError> for JobFailure {
+    fn from(error: ServiceError) -> Self {
+        Self {
+            error: error.payload(),
+            cancelled: false,
+        }
+    }
+}
+
 pub struct PollResult {
     pub job: JobSnapshot,
     pub events: Vec<JobEvent>,
@@ -62,9 +75,11 @@ pub struct PollResult {
     /// Side metadata because the shared JobEvent type lacks Python's timestamp.
     /// Captured under the same lock as events, so eviction cannot race the wire serializer.
     pub timestamps_ms: HashMap<u64, u64>,
+    /// Events after `after_seq` that the `MAX_JOB_EVENTS` limit already dropped.
+    pub dropped: u64,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -154,11 +169,10 @@ impl JobRegistry {
             .spawn(move || {
                 // The body never holds the journal mutex. A panic cannot strand
                 // the active job or escape through the service boundary.
-                let result = catch_unwind(AssertUnwindSafe(|| body(&context)))
-                    .unwrap_or_else(|panic| Err(JobFailure {
-                        error: json!({"code": "INTERNAL_ERROR", "message": panic_message(&*panic),
-                            "details": {}, "retryable": false}), cancelled: false,
-                    }));
+                let result =
+                    catch_unwind(AssertUnwindSafe(|| body(&context))).unwrap_or_else(|panic| {
+                        Err(ServiceError::internal(panic_message(&*panic)).into())
+                    });
                 context.registry.finish(&context.job_id, result);
             });
         match worker {
@@ -169,7 +183,14 @@ impl JobRegistry {
                 return Err(ErrorCode::InternalError);
             }
         }
+        drop(inner);
+        self.subscribers.notify();
         Ok(snapshot)
+    }
+
+    /// Learn that a job changed without polling; see [`JobSubscription`].
+    pub fn subscribe(&self) -> JobSubscription {
+        self.subscribers.subscribe()
     }
 
     /// Wait for a retained worker to exit, without holding the journal lock.
@@ -214,6 +235,10 @@ impl JobRegistry {
             job: job.snapshot.clone(),
             events: selected.iter().map(|(event, _)| event.clone()).collect(),
             next_seq: job.snapshot.next_seq,
+            dropped: job
+                .events
+                .front()
+                .map_or(0, |(event, _)| (event.seq - 1).saturating_sub(after_seq)),
             timestamps_ms: selected
                 .iter()
                 .map(|(event, time)| (event.seq, *time))
@@ -238,7 +263,10 @@ impl JobRegistry {
         job.cancel.cancel();
         // Python emits on every request, including repeated cancellation.
         job.append(JobEventKind::Status, json!({"status": "cancel_requested"}));
-        Ok(job.snapshot.clone())
+        let snapshot = job.snapshot.clone();
+        drop(inner);
+        self.subscribers.notify();
+        Ok(snapshot)
     }
 
     pub fn active(&self) -> Option<JobSnapshot> {
@@ -258,6 +286,8 @@ impl JobRegistry {
             }
             job.append(kind, payload);
         }
+        drop(inner);
+        self.subscribers.notify();
     }
 
     fn finish(&self, id: &str, result: Result<Value, JobFailure>) {
@@ -281,6 +311,8 @@ impl JobRegistry {
         if inner.active.as_deref() == Some(id) {
             inner.active = None;
         }
+        drop(inner);
+        self.subscribers.notify();
     }
 }
 

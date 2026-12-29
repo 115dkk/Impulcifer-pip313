@@ -6,3 +6,4 @@
 //! cancellation. Port of the job half of `application/impulcifer_service.py`.
 
 pub mod registry;
+pub mod signal;

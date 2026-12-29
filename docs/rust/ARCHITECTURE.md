@@ -1,6 +1,6 @@
 # Impulcifer 3.x 아키텍처 (Rust 코어 + Tauri 2)
 
-이 문서가 3.x 구조의 정본입니다. 결정 근거는 ADR 0002와 `docs/research/rewrite-stack-2026-09/`에 있습니다. 여기 적힌 크레이트 경계, 타입 이름, 함수 시그니처, 오류 정책은 워커 작업서가 그대로 따라야 하는 계약입니다.
+이 문서가 3.x 구조의 정본입니다. 결정 근거는 ADR 0002와 `docs/research/rewrite-stack-2026-09/`에 있고, 네이티브 화면의 근거는 ADR 0024에 있습니다. 여기 적힌 크레이트 경계, 타입 이름, 함수 시그니처, 오류 정책은 워커 작업서가 그대로 따라야 하는 계약입니다.
 
 ## 1. 원칙
 
@@ -13,7 +13,7 @@
 
 ## 2. 워크스페이스
 
-Rust 최소 버전은 1.99이며 개발·CI·릴리스는 1.99.0으로 고정합니다. 모든
+Rust 최소 버전은 1.100이며 개발·CI·릴리스는 1.100.0으로 고정합니다. 모든
 크레이트가 루트의 edition 2024와 `rust-version`을 상속합니다. 가상
 워크스페이스는 resolver 3을 명시해 의존성 해석에 Rust 버전을 반영하고,
 `Cargo.lock`으로 검증한 의존성 버전을 유지합니다. 정책 게이트가 툴체인과
@@ -28,7 +28,7 @@ Rust 1.99의 소유권 기반 UTF-8 변환을, 룸 파일명 검사에는 1.98�
 
 ```text
 Cargo.toml                      워크스페이스 루트 (lints, 공용 의존성 버전)
-rust-toolchain.toml             1.99.0 고정 (edition 2024, resolver 3)
+rust-toolchain.toml             1.100.0 고정 (edition 2024, resolver 3)
 features.toml                   기능 등록부 (게이트의 입력)
 crates/
   impulcifer-types/             설정·상수·IPC 봉투·잡 모델·오디오 트레이트. 의존성 없음(serde만)
@@ -43,13 +43,15 @@ crates/
   impulcifer-python/            PyO3 모듈 + maturin (wheel)
   impulcifer-policy/            게이트 테스트만 있는 크레이트 (unsafe 스캔, forbid 검사, features.toml 검증)
 apps/
-  impulcifer-app/               Tauri 2 앱. 커맨드 1개 + 폴리필 초기화 스크립트 + 다이얼로그/테마/업데이터
+  impulcifer-app/               실행 파일과 Tauri 2 셸. 커맨드 1개 + 폴리필 초기화 스크립트 + 다이얼로그/테마/업데이터
+  impulcifer-native/            GPUI로 만든 네이티브 화면(라이브러리, 데스크톱 전용, ADR 0024)
+vendor/                         고친 업스트림 크레이트(GPUI 등). 멤버가 아니며 .cargo/config.toml이 연결
 apps/impulcifer-app/ui/         3.x 프론트엔드 (frontendDist; ADR 0003에서 webview_ui/를 분기)
 crates/impulcifer-service/locales/  3.x 문자열 오버레이 (2.x i18n/locales 위에 겹침, 아홉 언어 한 키 집합)
 webview_ui/, i18n/locales/      2.x 소유. 3.x 작업에서 수정하지 않음
 ```
 
-의존 방향은 아래로만 흐릅니다. `sys-win`은 `types`와 `wasapi`에만 의존하고 `audio-io`·`service`·`app`을 모릅니다. `dsp`와 `python`은 `sys-win`을 모릅니다. `cli`는 Tauri를 링크하지 않습니다.
+의존 방향은 아래로만 흐릅니다. `sys-win`은 `types`와 `wasapi`에만 의존하고 `audio-io`·`service`·`app`을 모릅니다. `dsp`와 `python`은 `sys-win`을 모릅니다. `cli`는 Tauri를 링크하지 않습니다. `native`는 `service`의 `Operations`를 부르고 Tauri를 모릅니다.
 
 ```text
 app ─┬─> service ─┬─> jobs ──> types
@@ -59,7 +61,9 @@ app ─┬─> service ─┬─> jobs ──> types
      │            │             └─> cpal                            [macos, linux]
      │            ├─> io, analysis ──> types
      │            └─> types
-     └─> tauri, tauri-plugin-{dialog,opener,updater}, velopack
+     ├─> tauri, tauri-plugin-{dialog,opener,updater}, velopack
+     └─> native ─┬─> service, jobs, audio-io, types                     [데스크톱]
+                 └─> gpui-kit (GPUI, vendor/)
 cli ──> service(NoopHost), dsp, io, analysis, types
 python ──> dsp, io, analysis, types            (audio-io 미포함)
 policy ──> (없음; 파일 시스템만 읽음)
@@ -111,8 +115,9 @@ policy ──> (없음; 파일 시스템만 읽음)
 - `JobStatus`: running, cancel_requested, succeeded, failed, cancelled. 종료 상태는 뒤의 셋입니다.
 - `JobEvent { seq: u64, kind: progress | log | status, payload: Value }`. seq는 잡마다 1부터 단조 증가합니다.
 - `poll_job(job_id, after_seq)`는 `seq > after_seq`인 이벤트와 스냅샷, `next_seq`를 돌려줍니다. 보관 이벤트는 2,000개로 제한합니다(2.x `_MAX_JOB_EVENTS`).
+- `JobRegistry::subscribe()`가 돌려주는 `JobSubscription`은 어느 잡이든 바뀌면 `changed().await`를 끝냅니다. 신호에는 내용이 없고, 받는 쪽이 마지막 순번 뒤의 이벤트를 읽습니다. 읽는 동안 생긴 변화는 신호 하나로 합쳐지므로 구독자가 느려도 잡은 기다리지 않습니다. 구독하고 처음 부른 `changed()`는 바로 끝나므로, 먼저 기다리고 그다음 읽으면 구독 전의 변화도 놓치지 않습니다. 신호는 저널의 잠금을 푼 뒤에 보내고, 특정 비동기 런타임이 필요하지 않습니다. 보관 한도 때문에 이미 지워진 이벤트의 수는 `PollResult::dropped`에 있습니다(JSON 응답에는 없습니다).
 - 동시에 활성인 잡은 하나입니다(2.x와 동일). 둘째 요청은 JOB_BUSY입니다.
-- 녹음 잡은 취소 불가(`cancellable: false`)로 시작합니다. 안전한 stop/drain이 실기에서 증명되면 그때 엽니다.
+- 녹음과 BRIR 잡은 취소할 수 있습니다. 취소한 녹음은 파일을 남기지 않습니다. 출력 복구와 업데이트 잡은 취소할 수 없습니다(`cancellable: false`).
 
 ### 3.4 오디오 트레이트
 
@@ -149,6 +154,7 @@ Windows에서 `share_mode=auto`는 exclusive를 먼저 시도하고 `Unsupported
 ## 4. 스레딩
 
 - Tauri 메인 스레드는 셸만 담당합니다. 커맨드는 검증 후 잡 레지스트리에 넘기고 즉시 반환합니다.
+- 네이티브 화면의 메인 스레드는 화면만 표시합니다. 서비스 호출은 전부 `Desk`가 백그라운드 실행기에서 하고, 결과는 메인 스레드로 돌아옵니다. 설정 저장은 `Desk`의 줄 하나에서 요청한 순서대로 처리하며, 앱은 끝내기 전에 그 줄이 비기를 최대 0.2초(GPUI의 종료 제한) 기다립니다.
 - 잡은 전용 OS 스레드에서 돌고, 스피커별 병렬은 rayon 풀을 씁니다. 결과는 스피커 순서대로 모으고 전역 축약은 직렬로 합니다(부동소수점 결정성).
 - equalize가 끝나면 `StageObserver::on_equalized`가 실제 FIR을 만든 적용 보정 곡선을 작업 순서대로 받습니다.
 - 오디오 스트림은 방향마다 전용 OS 스레드입니다.
@@ -188,11 +194,22 @@ pub trait HostAdapter: Send + Sync {
     fn open_url(&self, url: &str) -> Result<(), String>;
     fn apply_title_theme(&self, theme: &str);
 }
-pub struct ImpulciferService { /* settings, jobs, backend, host */ }
+pub struct Operations { /* settings, jobs, backend, host */ }          // Rust 타입
+pub struct ImpulciferService { /* Operations */ }                      // JSON 어댑터
 impl ImpulciferService {
-    pub fn call(&self, method: IpcMethod, args: Vec<Value>) -> Value;  // 항상 봉투
+    pub fn call(&self, method: &str, args: Vec<Value>) -> Value;       // 항상 봉투
+    pub fn operations(&self) -> &Operations;
+    pub fn into_operations(self) -> Operations;
 }
 ```
+
+`Operations`(`operations.rs`)는 두 화면이 함께 쓰는 기능이고 네이티브 화면은 이것만 부릅니다(ADR 0024).
+
+- **요청과 규칙.** 잡을 시작하는 요청은 `BrirRequest`, `RecordingOptions`, `RecoveryOptions`, `UpdateRequest`입니다. 폴더 존재, 값의 범위, 장치 접근 방식, 녹음 폴더 배치, 확인이 필요한 경고, 동시에 잡 하나라는 규칙은 부르는 쪽과 무관하게 적용됩니다. JSON 요청은 2.x와 같은 순서로 오류를 찾아야 하므로 `decode`가 따로 읽지만, 규칙마다 함수 하나를 두고 `decode`와 타입 요청의 검사가 함께 부릅니다. 새 규칙도 이렇게 추가하십시오. 요청을 조립하는 코드는 화면마다 따로 둡니다(ADR 0001).
+- **오류.** `impulcifer_types::error::ServiceError { code, message, details, retryable }` 하나이고 JSON 봉투는 `ServiceError::envelope`에서만 만듭니다. 확인이 필요한 오류에는 `confirmation`에 타입이 있는 내용이 들어 있습니다.
+- **잡 읽기.** `job_update(id, after_seq)`가 이벤트와 종류별 결과(`JobResult`)를 Rust 타입으로 돌려줍니다. 문구의 자리표시자, 시스템 정보의 `runtime`, 오류의 `details`는 자유 형식이라 `Value`로 남아 있습니다.
+- **오래 걸리는 메서드.** 문서 주석에 *May take long*이라고 표시한 메서드는 장치, 네트워크, 파일을 읽으므로 화면 스레드에서 부르면 안 됩니다. 이 메서드들은 취소, 스냅샷, 설정 읽기에 필요한 잠금을 쥐고 있지 않습니다.
+- **패닉.** `call`만 패닉을 봉투로 바꿉니다. `Operations`를 직접 부르면 오디오 백엔드나 호스트의 패닉이 그대로 전달됩니다. 잡 안의 패닉은 어느 쪽이든 그 잡의 실패로 끝납니다.
 
 Tauri 앱은 커맨드 하나만 노출합니다.
 

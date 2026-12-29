@@ -1,0 +1,9 @@
+# GPUI with the fixes Coy carries (ADR 0024); vendor/README.md names the source.
+# They stand here and not in Cargo.toml because the Python sdist takes that file
+# along without vendor/, and cargo refuses a patch whose folder is missing.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+unicode-linebreak = { path = "vendor/unicode-linebreak" }
+zed-xim-parser = { path = "vendor/zed-xim-parser" }

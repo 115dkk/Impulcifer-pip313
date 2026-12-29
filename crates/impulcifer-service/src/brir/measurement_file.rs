@@ -9,14 +9,17 @@ use impulcifer_dsp::{
 use impulcifer_io::external::{
     ExternalFile, ExternalFormat, Skip,
     assign::{
-        EarSide, Purpose, auto_assign_for, check_assignments, format_map_for, parse_map_for,
-        slot_for_label,
+        Assignment, EarSide, Purpose, auto_assign_for, check_assignments, format_map_for,
+        parse_map_for, slot_for_label,
     },
     read_external,
 };
-use impulcifer_types::layouts::SLOTS;
+use impulcifer_types::{error::ServiceError, layouts::SLOTS};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 fn read(path: &Path) -> Result<ExternalFile, BrirError> {
     if let Err(error) = std::fs::metadata(path) {
@@ -252,10 +255,7 @@ fn measurement<'a>(
         .expect("validated map")
 }
 
-fn build_direct(
-    file: &ExternalFile,
-    mapping: &[impulcifer_io::external::assign::Assignment],
-) -> Hrir {
+fn build_direct(file: &ExternalFile, mapping: &[Assignment]) -> Hrir {
     let mut hrir = Hrir {
         fs: file.sample_rate,
         speakers: Vec::new(),
@@ -323,16 +323,74 @@ pub(crate) fn log_itd(hrir: &Hrir, events: &mut dyn BrirEvents) {
     }
 }
 
-/// Read-only IPC preview. The effective mapping is canonical, independent of input order.
-pub fn inspect(request: &Value) -> Result<Value, Value> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasuredSpeaker {
+    pub index: usize,
+    pub name: String,
+    pub subwoofer: bool,
+    /// The slot its name stands for.
+    pub slot: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasuredResponse {
+    pub id: String,
+    pub name: String,
+    pub speaker: Option<usize>,
+    pub position: Option<usize>,
+    pub samples: usize,
+    pub skipped: Option<Skip>,
+}
+
+/// What a REW or Dirac Live file holds and which response goes to which ear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasurementFile {
+    pub format: ExternalFormat,
+    pub purpose: Purpose,
+    pub path: PathBuf,
+    pub title: Option<String>,
+    pub sample_rate: u32,
+    pub microphone: Option<String>,
+    pub mic_calibration: bool,
+    pub positions: Vec<usize>,
+    pub speakers: Vec<MeasuredSpeaker>,
+    pub measurements: Vec<MeasuredResponse>,
+    pub mapping: Vec<Assignment>,
+    /// `mapping` as the canonical map text, independent of input order.
+    pub map: String,
+    /// The mapping was chosen from the names, not given.
+    pub auto: bool,
+}
+
+impl MeasurementFile {
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "format": match self.format { ExternalFormat::Rew => "rew", ExternalFormat::Dirac => "dirac" },
+            "purpose":self.purpose.as_str(), "path":self.path, "title":self.title, "sample_rate":self.sample_rate,
+            "microphone":self.microphone, "mic_calibration":self.mic_calibration,
+            "positions":self.positions,
+            "speakers":self.speakers.iter().map(|s| json!({"index":s.index,"name":s.name,"subwoofer":s.subwoofer,"slot":s.slot})).collect::<Vec<_>>(),
+            "measurements":self.measurements.iter().map(|m| json!({"id":m.id,"name":m.name,"speaker":m.speaker,"position":m.position,"samples":m.samples,"skipped":m.skipped.map(|Skip::NoImpulseResponse| "no_impulse_response")})).collect::<Vec<_>>(),
+            "mapping":self.mapping.iter().map(|a| json!({"slot":a.slot,"side":match a.side { EarSide::Left => "left", EarSide::Right => "right" },"id":a.id})).collect::<Vec<_>>(),
+            "map":self.map,
+            "auto":self.auto,
+        })
+    }
+}
+
+fn given_path(path: &str) -> Result<&str, ServiceError> {
+    if path.trim().is_empty() {
+        return Err(invalid("path must be a non-empty string."));
+    }
+    Ok(path)
+}
+
+/// Read-only IPC preview.
+pub(crate) fn inspect_request(request: &Value) -> Result<MeasurementFile, ServiceError> {
     let object = request
         .as_object()
         .ok_or_else(|| invalid("Request must be an object."))?;
-    let path = object
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| invalid("path must be a non-empty string."))?;
+    let path = given_path(object.get("path").and_then(Value::as_str).unwrap_or(""))?;
     let map = match object.get("map") {
         None | Some(Value::Null) => "",
         Some(Value::String(map)) => map,
@@ -344,12 +402,23 @@ pub fn inspect(request: &Value) -> Result<Value, Value> {
             .ok_or_else(|| invalid("purpose must be room, brir or headphones."))?,
         _ => return Err(invalid("purpose must be room, brir or headphones.")),
     };
-    let path = std::path::absolute(Path::new(path)).map_err(|error| invalid(error.to_string()))?;
-    let file = read(&path).map_err(|error| error.envelope())?;
+    inspect(path, map, purpose)
+}
+
+/// Read a measurement file and assign its responses; an empty `map` or `auto`
+/// assigns them by name.
+pub(crate) fn inspect(
+    path: &str,
+    map: &str,
+    purpose: Purpose,
+) -> Result<MeasurementFile, ServiceError> {
+    let path = std::path::absolute(Path::new(given_path(path)?))
+        .map_err(|error| invalid(error.to_string()))?;
+    let file = read(&path)?;
     let mapping = parse_map_for(&file, map, purpose).map_err(|error| invalid(error.to_string()))?;
     let automatic = auto_assign_for(&file, purpose);
     let mut used = HashSet::new();
-    let speakers: Vec<_> = file
+    let speakers = file
         .speakers
         .iter()
         .map(|speaker| {
@@ -364,17 +433,38 @@ pub fn inspect(request: &Value) -> Result<Value, Value> {
             } else {
                 slot_for_label(&speaker.name).filter(|slot| used.insert(*slot))
             };
-            json!({"index":speaker.index,"name":speaker.name,"subwoofer":speaker.subwoofer,"slot":slot})
+            MeasuredSpeaker {
+                index: speaker.index,
+                name: speaker.name.clone(),
+                subwoofer: speaker.subwoofer,
+                slot,
+            }
         })
         .collect();
-    Ok(json!({
-        "format": match file.format { ExternalFormat::Rew => "rew", ExternalFormat::Dirac => "dirac" },
-        "purpose":purpose.as_str(), "path":path, "title":file.title, "sample_rate":file.sample_rate,
-        "microphone":file.microphone, "mic_calibration":file.mic_calibration.is_some(),
-        "positions":file.positions, "speakers":speakers,
-        "measurements":file.measurements.iter().map(|m| json!({"id":m.id,"name":m.name,"speaker":m.speaker,"position":m.position,"samples":m.samples.len(),"skipped":m.skipped.map(|Skip::NoImpulseResponse| "no_impulse_response")})).collect::<Vec<_>>(),
-        "mapping":mapping.iter().map(|a| json!({"slot":a.slot,"side":match a.side { EarSide::Left => "left", EarSide::Right => "right" },"id":a.id})).collect::<Vec<_>>(),
-        "map":format_map_for(&mapping, purpose),
-        "auto":map.trim().is_empty() || map.trim().eq_ignore_ascii_case("auto")
-    }))
+    Ok(MeasurementFile {
+        format: file.format,
+        purpose,
+        path,
+        title: file.title,
+        sample_rate: file.sample_rate,
+        microphone: file.microphone,
+        mic_calibration: file.mic_calibration.is_some(),
+        positions: file.positions,
+        speakers,
+        measurements: file
+            .measurements
+            .into_iter()
+            .map(|m| MeasuredResponse {
+                id: m.id,
+                name: m.name,
+                speaker: m.speaker,
+                position: m.position,
+                samples: m.samples.len(),
+                skipped: m.skipped,
+            })
+            .collect(),
+        map: format_map_for(&mapping, purpose),
+        mapping,
+        auto: map.trim().is_empty() || map.trim().eq_ignore_ascii_case("auto"),
+    })
 }

@@ -4,6 +4,7 @@ use super::{
     discovery::{MeasurementDir, discover, listing, recording_speakers},
 };
 use impulcifer_io::{IoError, read_wav};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -415,10 +416,23 @@ fn mismatched_sweep_columns(
 }
 /// A recording the test signal does not fit, with the sweep length in
 /// seconds it appears to hold.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SweepMismatch {
     pub file: String,
+    #[serde(rename = "duration_seconds")]
     pub seconds: f64,
+}
+
+/// Whether a test signal file fits the recordings a job would read. `readable`
+/// is false, and the rest empty, for a file that is not a WAV.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TestSignalVerdict {
+    pub readable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    pub mismatches: Vec<SweepMismatch>,
 }
 
 /// A configured single recording that was not made with the job's test signal.
@@ -475,9 +489,14 @@ pub fn test_signal_check(
     speakers: bool,
     headphone_file: Option<&str>,
     headphone_files: Option<&[String]>,
-) -> Result<Value, BrirError> {
+) -> Result<TestSignalVerdict, BrirError> {
     let Some((fs, frames)) = wav_length(test_signal) else {
-        return Ok(json!({"readable":false,"mismatches":[]}));
+        return Ok(TestSignalVerdict {
+            readable: false,
+            fs: None,
+            duration_seconds: None,
+            mismatches: Vec::new(),
+        });
     };
     let config = impulcifer_types::config::ProcessingConfig {
         headphone_compensation_file: headphone_file.filter(|s| !s.is_empty()).map(str::to_owned),
@@ -500,16 +519,19 @@ pub fn test_signal_check(
             });
         }
     }
-    let mismatches: Vec<_> = mismatches
+    let mismatches = mismatches
         .into_iter()
-        .map(|m| json!({"file":m.file,"duration_seconds":(m.seconds * 100.0).round() / 100.0}))
+        .map(|m| SweepMismatch {
+            seconds: (m.seconds * 100.0).round() / 100.0,
+            ..m
+        })
         .collect();
-    Ok(json!({
-        "readable":true,
-        "fs":fs,
-        "duration_seconds":(frames as f64 / f64::from(fs) * 100.0).round() / 100.0,
-        "mismatches":mismatches,
-    }))
+    Ok(TestSignalVerdict {
+        readable: true,
+        fs: Some(fs),
+        duration_seconds: Some((frames as f64 / f64::from(fs) * 100.0).round() / 100.0),
+        mismatches,
+    })
 }
 pub fn detect_sweep_parameters(dir: &Path) -> Result<Option<SweepDetection>, BrirError> {
     detect_with_reader(dir, read_wav)

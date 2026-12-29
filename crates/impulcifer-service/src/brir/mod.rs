@@ -15,7 +15,7 @@ pub(crate) mod validation;
 use impulcifer_dsp::DspError;
 use impulcifer_io::IoError;
 use impulcifer_jobs::registry::JobFailure;
-use impulcifer_types::ipc::{self, ErrorCode};
+use impulcifer_types::{error::ServiceError, ipc::ErrorCode};
 use serde_json::{Map, Value, json};
 
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +101,9 @@ impl BrirError {
     }
 
     pub fn envelope(&self) -> Value {
+        self.service_error().envelope()
+    }
+    fn service_error(&self) -> ServiceError {
         let code = match self {
             Self::Missing(_) => ErrorCode::FileNotFound,
             Self::Fs(e) | Self::Io(IoError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -151,13 +154,19 @@ impl BrirError {
             } => json!({"path": path, "sweep_fs": sweep_fs, "recording_fs": recording_fs}),
             _ => json!({}),
         };
-        ipc::error(code, self.ipc_message(), details, false)
+        ServiceError::new(code, self.ipc_message(), details, false)
     }
     pub fn failure(self) -> JobFailure {
         JobFailure {
             cancelled: matches!(self, Self::Cancelled),
-            error: self.envelope()["error"].clone(),
+            error: self.service_error().payload(),
         }
+    }
+}
+
+impl From<BrirError> for ServiceError {
+    fn from(error: BrirError) -> Self {
+        error.service_error()
     }
 }
 
