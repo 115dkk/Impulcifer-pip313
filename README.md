@@ -4,7 +4,7 @@
 
 Impulcifer-py313은 [Jaakko Pasanen의 Impulcifer](https://github.com/jaakkopasanen/impulcifer)를 바탕으로 한 포크입니다. 귀에 넣은 바이노럴 마이크로 스피커 소리를 녹음하고, 그 녹음으로 헤드폰에서 스피커를 재현하는 개인 BRIR WAV를 만듭니다. 만든 파일은 HeSuVi(Equalizer APO), JamesDSP, Hangloose Convolver 같은 컨볼버에 넣어 쓸 수 있습니다.
 
-지금 정식 버전은 3.x입니다. 2.x까지는 이 처리를 Python과 NumPy·SciPy·Matplotlib으로 했고, 3.x는 같은 처리를 컴파일 언어로 다시 써서 실행 파일 하나로 돌립니다. 화면은 기본으로 운영체제에 들어 있는 웹뷰(Windows의 WebView2, macOS의 WKWebView)로 표시하고, 설정에서 고르면 웹뷰를 쓰지 않는 [네이티브 화면](#네이티브-화면)으로 바꿀 수 있습니다. 그래서 앱에는 Python 런타임이 들어가지 않고, Windows·macOS 앱에는 브라우저 엔진도 들어가지 않습니다. 그 결과 Windows 설치 파일이 209 MiB에서 26 MiB로, 데모 데이터 처리 시간이 5.6초에서 1.9초로 줄었습니다. 설치 크기, 처리 시간, 메모리를 2.x와 나란히 잰 표는 [2.x와 3.x 측정값](docs/2x-vs-3x.md)에 있습니다. 처리 결과는 단계마다 2.x의 출력과 대조해 허용 오차 안에서 맞췄습니다.
+지금 정식 버전은 3.x입니다. 2.x까지는 이 처리를 Python과 NumPy·SciPy·Matplotlib으로 했고, 3.x는 같은 처리를 컴파일 언어로 다시 써서 실행 파일 하나로 돌립니다. 화면은 기본으로 운영체제에 들어 있는 웹뷰(Windows의 WebView2, macOS의 WKWebView)로 표시하고, 설정에서 고르면 웹뷰를 쓰지 않는 [네이티브 화면](#네이티브-화면)으로 바꿀 수 있습니다. 그래서 앱에는 Python 런타임이 들어가지 않고, Windows·macOS 앱에는 브라우저 엔진도 들어가지 않습니다. 그 결과 Windows 설치 파일이 209 MiB에서 41 MiB로, 데모 데이터 처리 시간이 5.6초에서 1.9초로 줄었습니다. 설치 크기, 처리 시간, 메모리를 2.x와 나란히 잰 표는 [2.x와 3.x 측정값](docs/2x-vs-3x.md)에 있습니다. 처리 결과는 단계마다 2.x의 출력과 대조해 허용 오차 안에서 맞췄습니다.
 
 PyPI 패키지 `impulcifer-py313`도 3.x로 계속 올라갑니다. 3.x 패키지에는 CLI와 Python API가 들어 있고, 따로 설치되는 의존 패키지는 없습니다. 2.x(Python 판)는 유지보수 라인으로 남아 있습니다. 변경 내역은 [CHANGELOG.md](CHANGELOG.md)에 있습니다.
 
@@ -52,7 +52,7 @@ source venv/bin/activate        # Windows에서는 venv\Scripts\activate
 pip install impulcifer-py313
 ```
 
-`uv`를 쓴다면 `uv pip install impulcifer-py313`으로 설치할 수 있습니다. 설치하면 `impulcifer` 명령과 Python API(`import impulcifer`)를 쓸 수 있고, `impulcifer_gui`로 앱 화면을 띄울 수 있습니다. `impulcifer_gui`는 처음 실행할 때 같은 버전의 앱(Windows 34 MiB, macOS 17 MiB, Linux 93 MiB)을 GitHub Releases에서 받아 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다.
+`uv`를 쓴다면 `uv pip install impulcifer-py313`으로 설치할 수 있습니다. 설치하면 `impulcifer` 명령과 Python API(`import impulcifer`)를 쓸 수 있고, `impulcifer_gui`로 앱 화면을 띄울 수 있습니다. `impulcifer_gui`는 처음 실행할 때 같은 버전의 앱(Windows 34 MiB, macOS 32 MiB, Linux 115 MiB)을 GitHub Releases에서 받아 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다.
 
 ### 2.x를 계속 쓰려면
 
