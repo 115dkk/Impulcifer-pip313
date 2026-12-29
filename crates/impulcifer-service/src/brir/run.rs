@@ -4,7 +4,7 @@ use super::{
     eq_select::EqChoices,
     estimator::open_with_events,
     inputs::load_inputs_with_report,
-    outputs::{low_end_summary_args, write_outputs_checked},
+    outputs::{by_side, low_end_summary_args, write_outputs_checked},
     sweep_grid::{recording_test_signal_mismatch, test_signal_mismatches},
 };
 use impulcifer_dsp::{
@@ -613,11 +613,19 @@ impl StageObserver for Observer<'_, '_> {
         let integer = |value: Option<f64>| {
             value.map_or_else(|| "?".into(), |value| format!("{:.0}", value.round()))
         };
+        let summary = by_side(
+            report.yaw_deg,
+            [
+                "cli_itd_report_left",
+                "cli_itd_report_right",
+                "cli_itd_report",
+            ],
+        );
         self.events.log(
             "info",
-            "cli_itd_report",
+            summary,
             json!({
-                "yaw": decimal(report.yaw_deg),
+                "yaw": decimal(report.yaw_deg.map(f64::abs)),
                 "offset_us": integer(report.common_offset_us),
                 "balance": decimal(report.input_balance_db),
             }),
@@ -640,11 +648,14 @@ impl StageObserver for Observer<'_, '_> {
             }
         }
         if let Some(yaw) = report.yaw_deg.filter(|yaw| yaw.abs() >= 3.0) {
-            self.events.log(
-                "warning",
-                "cli_itd_head_turned",
-                json!({"yaw":format!("{yaw:.1}")}),
-            );
+            let key = if yaw < 0.0 {
+                "cli_itd_head_turned_right"
+            } else {
+                "cli_itd_head_turned_left"
+            };
+            let yaw = yaw.abs();
+            self.events
+                .log("warning", key, json!({"yaw":format!("{yaw:.1}")}));
         }
         let adjusted: Vec<_> = corrections
             .iter()

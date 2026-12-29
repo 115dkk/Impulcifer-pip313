@@ -210,9 +210,9 @@ values are `None` and nothing is logged about them.
 
 | key | level | placeholders |
 | --- | --- | --- |
-| `cli_itd_report` | info | `{yaw}` (°, one decimal, `?` when None), `{offset_us}` (integer), `{balance}` (dB, one decimal) |
+| `cli_itd_report_left` / `cli_itd_report_right`, or `cli_itd_report` when `yaw_deg` is None | info | `{yaw}` (°, one decimal, without a sign; not in `cli_itd_report`), `{offset_us}` (integer), `{balance}` (dB, one decimal) |
 | `cli_itd_pairing` / `cli_itd_pairing_warning` | info / warning | `{speaker_db}`, `{headphone_db}`, `{predicted_db}` (one decimal) |
-| `cli_itd_head_turned` | warning, only when `|yaw_deg| ≥ 3` | `{yaw}` |
+| `cli_itd_head_turned_left` / `cli_itd_head_turned_right` | warning, only when `|yaw_deg| ≥ 3` | `{yaw}` (without a sign) |
 | `cli_itd_corrected` | info, only with corrections | `{mode}`, `{count}`, `{max_us}` (integer, the largest `|applied_us|`) |
 | `cli_itd_skipped` | warning, per skipped speaker | `{speaker}`, `{us}` |
 
@@ -248,8 +248,9 @@ present. Speakers follow `SPEAKER_NAMES` order.
 The result folder's README gets a section "Interaural time differences"
 (`cli_readme_itd_title`) with one line per speaker
 (`cli_readme_itd_row`: `{speaker}`, `{measured_us}`, `{model_us}`, `{after_us}`)
-and the summary lines `cli_readme_itd_summary` (`{yaw}`, `{offset_us}`,
-`{balance}`, `{radius_cm}`) and, with headphone compensation,
+and the summary lines `cli_readme_itd_summary` (`{offset_us}`, `{balance}`,
+`{radius_cm}`; `_left` and `_right` add `{yaw}`, chosen as in the log) and, with
+headphone compensation,
 `cli_readme_itd_pairing` (`{speaker_db}`, `{headphone_db}`, `{predicted_db}`).
 
 ## Recording checks

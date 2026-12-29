@@ -18,9 +18,10 @@ const BALANCE_OFF_DB: f64 = 2.0;
 const RECORDINGS_DIFFER_DB: f64 = 6.0;
 
 /// Warnings of the log that the sentences here replace.
-const REPLACED: [&str; 4] = [
+const REPLACED: [&str; 5] = [
     "cli_itd_pairing_warning",
-    "cli_itd_head_turned",
+    "cli_itd_head_turned_left",
+    "cli_itd_head_turned_right",
     "cli_low_end_cut_warning_left",
     "cli_low_end_cut_warning_right",
 ];
