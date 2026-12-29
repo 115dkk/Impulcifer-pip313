@@ -331,7 +331,7 @@ fn build_service(app: &tauri::App, host: TauriHost) -> ImpulciferService {
 }
 
 /// Runs the app: the Tauri shell, or the native screen where the person chose it
-/// (ADR 0023). On Android this is the entry point the activity calls.
+/// (ADR 0024). On Android this is the entry point the activity calls.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]

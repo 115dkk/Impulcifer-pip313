@@ -2309,7 +2309,7 @@ def test_signal_take(page):
 
 
 def frontend_checks(browser):
-    """ADR 0023: choosing the next start's screen, and the note after a native start without a window."""
+    """ADR 0024: choosing the next start's screen, and the note after a native start without a window."""
     context, page, errors = open_page(browser, "studio", "dark", "en", "idle")
     navigate(page, "settings")
     page.locator("#sf-frontend").select_option("native")

@@ -164,6 +164,9 @@ def test_3x_build_inputs_are_shippable():
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
         "i18n/locales/ko.json", "data/sweep-6.15s-48000Hz-32bit-2.93Hz-24000Hz.wav",
         "data/harman-in-room-headphone-target.csv", "build_scripts/pack_velopack.ps1",
+        # The native screen (ADR 0024).
+        "apps/impulcifer-native/src/lib.rs", "vendor/gpui/src/window.rs", ".cargo/config.toml",
+        "font/PretendardVariable.ttf", "font/JetBrainsMono[wght].ttf",
     ]
     assert release_gate.classify_shippable(changed, "3x") == changed
 
@@ -179,6 +182,7 @@ def test_3x_tests_docs_tooling_and_2x_code_are_not_shippable():
         "features.toml", "unsafe-budget.toml", ".github/workflows/release-3x.yml",
         "core/hrir.py", "gui/modern_gui.py", "webview_ui/app.js", "pyproject.toml",
         "data/demo/FL,FR.wav", "build_scripts/nuitka_flags.py", "docs/rust/ARCHITECTURE.md",
+        "vendor/README.md", "font/PretendardJPVariable.ttf",
         "tests/app_smoke/smoke.py", "CHANGELOG.md",
     ], "3x") == []
 

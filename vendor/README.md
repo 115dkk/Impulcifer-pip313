@@ -1,6 +1,6 @@
 # 고친 업스트림 크레이트
 
-네이티브 화면이 쓰는 GPUI 0.3.0에 Coy의 수정을 적용한 사본이다(ADR 0023 10항). 루트 `Cargo.toml`의 `[patch.crates-io]`가 이 사본을 쓰게 한다. 워크스페이스의 멤버가 아니므로 이 저장소의 lint와 unsafe 게이트는 적용되지 않는다.
+네이티브 화면이 쓰는 GPUI 0.3.0에 Coy의 수정을 적용한 사본이다(ADR 0024 10항). `.cargo/config.toml`의 `[patch.crates-io]`가 이 사본을 쓰게 한다. 워크스페이스의 멤버가 아니므로 이 저장소의 lint와 unsafe 게이트는 적용되지 않는다.
 
 - **출처:** [115dkk/Coy](https://github.com/115dkk/Coy) `f47af5d224a96967facfc4fb8dd18e724203c22a`의 `native/desktop/vendor/`
 - 바뀐 곳은 소스에 `// Coy:`로 표시되어 있고, 이유와 측정은 Coy의 `native/desktop/vendor/README.md`에 있다.

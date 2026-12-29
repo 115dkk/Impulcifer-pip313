@@ -9,6 +9,59 @@
 - **License:** MIT
 - **Distribution:** Rust DSP library; dense thin SVD, sequential execution. Default features disabled; only `linalg` enabled (no `std`, no rayon). Its SIMD dependencies pulp 0.22.3, gemm 0.19.0 and faer-traits 0.24.0 (all MIT, same author) are named directly only to enable their `std` feature for runtime CPU detection.
 
+## GPUI and GPUI Kit
+
+- **Project:** https://github.com/zed-industries/gpui (GPUI), https://github.com/longbridge/gpui-kit (GPUI Kit)
+- **Version:** GPUI 0.3.0, GPUI Kit 1.0.0
+- **License:** Apache-2.0. The full text is in `vendor/gpui/LICENSE-APACHE`.
+- **Distribution:** linked into the desktop apps for the native screen. `gpui`, `gpui_platform_linux`, `gpui_platform_windows`, `unicode-linebreak` 0.1.5 (Apache-2.0) and `zed-xim-parser` 0.3.0 (MIT) are changed copies in `vendor/`, whose README lists the changes; each folder carries its license.
+
+## Lucide
+
+- **Project:** https://lucide.dev/
+- **License:** ISC
+- **Distribution:** icons of the native screen, through `gpui-kit-assets` 1.0.0.
+
+```
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+Some of the icons are derived from the Feather project (MIT):
+
+```
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## SciPy bounded least-squares port
 
 - **Project:** https://scipy.org/

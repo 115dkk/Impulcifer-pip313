@@ -111,6 +111,15 @@ fn windows_programs_ask_for_common_controls_v6() {
                 "impulcifer-app.exe carries no manifest that asks for {name}"
             );
         }
+        // Built from a folder where cargo does not find .cargo/config.toml, the
+        // program would link the upstream GPUI without a word.
+        let upstream = b"<heapType";
+        assert!(
+            !program
+                .windows(upstream.len())
+                .any(|bytes| bytes == upstream),
+            "impulcifer-app.exe links the upstream GPUI instead of vendor/"
+        );
     }
 }
 

@@ -45,11 +45,3 @@ gemm = { version = "0.19.0", default-features = false, features = ["std"] }
 faer-traits = { version = "0.24.0", default-features = false, features = ["std"] }
 rayon = "1.11"
 clap = { version = "4", features = ["derive"] }
-
-# GPUI with the fixes Coy carries (ADR 0023); vendor/README.md names the source.
-[patch.crates-io]
-gpui = { path = "vendor/gpui" }
-gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
-gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
-unicode-linebreak = { path = "vendor/unicode-linebreak" }
-zed-xim-parser = { path = "vendor/zed-xim-parser" }

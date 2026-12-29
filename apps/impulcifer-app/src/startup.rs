@@ -1,4 +1,4 @@
-//! Which screen a start of the desktop app shows (ADR 0023, items 2 and 7).
+//! Which screen a start of the desktop app shows (ADR 0024, items 2 and 7).
 //!
 //! The native screen is chosen by the person, never by default. A native screen
 //! that ends before its first frame would leave nobody a way back to the

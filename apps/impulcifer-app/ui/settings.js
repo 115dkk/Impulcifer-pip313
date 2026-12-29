@@ -45,7 +45,7 @@ async function changeSkin(code) {
   showSkinDescription();
 }
 
-/* The screen the next start opens (ADR 0023); this one stays. */
+/* The screen the next start opens (ADR 0024); this one stays. */
 /** @param {string} code */
 async function changeFrontend(code) {
   const response = await api().set_frontend(code);
