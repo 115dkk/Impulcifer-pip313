@@ -138,6 +138,32 @@ pub struct DetectedSweep {
     pub detection: Option<SweepDetection>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectLink {
+    OriginalRepo,
+    ForkRepo,
+    ReportBug,
+    License,
+    Changelog,
+    /// Where every release can be downloaded.
+    Releases,
+}
+
+impl ProjectLink {
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::OriginalRepo => "https://github.com/jaakkopasanen/Impulcifer",
+            Self::ForkRepo => "https://github.com/115dkk/Impulcifer-pip313",
+            Self::ReportBug => "https://github.com/115dkk/Impulcifer-pip313/issues/new",
+            Self::License => "https://github.com/115dkk/Impulcifer-pip313/blob/master/LICENSE",
+            Self::Changelog => {
+                "https://github.com/115dkk/Impulcifer-pip313/blob/master/CHANGELOG.md"
+            }
+            Self::Releases => "https://github.com/115dkk/Impulcifer-pip313/releases",
+        }
+    }
+}
+
 /// Which recordings to hold a test signal against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestSignalCheck {
@@ -597,6 +623,37 @@ impl Operations {
             serde_json::to_value(result)
                 .map_err(|error| ServiceError::internal(error.to_string()).into())
         })
+    }
+
+    // ---- Folders and pages in other programs
+
+    /// Shows a folder in the system's file manager; the data folder for `None`.
+    /// Returns the folder. *May take long.*
+    pub fn open_folder(&self, path: Option<&str>) -> Result<String, ServiceError> {
+        let asked = match path {
+            Some(path) => path.to_owned(),
+            None => self.data_dir.to_string_lossy().into_owned(),
+        };
+        let folder = asked.trim();
+        if folder.is_empty() || !Path::new(folder).is_dir() {
+            return Err(ServiceError::new(
+                ErrorCode::FileNotFound,
+                "Folder does not exist.",
+                json!({"path":asked}),
+                false,
+            ));
+        }
+        self.host
+            .open_path(folder)
+            .map_err(ServiceError::internal)?;
+        Ok(folder.to_owned())
+    }
+
+    /// Opens a page of the project in the browser and returns its address.
+    pub fn open_link(&self, link: ProjectLink) -> Result<&'static str, ServiceError> {
+        let url = link.url();
+        self.host.open_url(url).map_err(ServiceError::internal)?;
+        Ok(url)
     }
 
     // ---- Update

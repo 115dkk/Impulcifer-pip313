@@ -1,0 +1,434 @@
+//! The job of the app, as the screens see it. It lives here and not in a page or
+//! a dialog: closing either, or changing skin or language, does not touch it.
+
+use gpui_kit::component::{h_flex, progress::Progress, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::desk::{
+    Desk, JobEventData, JobKind, JobResult, JobStatus, JobUpdate, JobView, Latest, LogLevel,
+    LogLine, RecorderProgressEvent, Request, ServiceError,
+};
+use crate::problem;
+use crate::strings::{t, tf};
+use crate::theme::{self, Colors};
+
+pub struct Job {
+    pub view: JobView,
+    /// What the job is doing: the text of the stage it entered last.
+    pub stage: SharedString,
+    pub recording: Option<RecorderProgressEvent>,
+    /// The sweep a recording has come to, counted from 1; it stays while the
+    /// silence before the next one is recorded.
+    pub sweep: usize,
+    pub lines: Vec<LogLine>,
+    /// Log lines the service had dropped before the screen read them.
+    pub lost: u64,
+}
+
+impl Job {
+    pub fn is_running(&self) -> bool {
+        !self.view.status.is_terminal()
+    }
+}
+
+/// Something the pages act on; the state itself they read.
+pub enum JobNews {
+    Started(JobKind),
+    /// The first sweep of a recording plays.
+    Playing,
+    Ended(JobKind),
+}
+
+pub struct Jobs {
+    desk: Desk,
+    /// The job that runs, or the last one that ran.
+    job: Option<Job>,
+    log: ListState,
+    following: Option<Task<()>>,
+    cancelling: Latest,
+}
+
+impl EventEmitter<JobNews> for Jobs {}
+
+fn new_log() -> ListState {
+    let log = ListState::new(0, ListAlignment::Top, px(200.0));
+    log.set_follow_mode(FollowMode::Tail);
+    log
+}
+
+impl Jobs {
+    pub fn new(desk: Desk) -> Self {
+        Self {
+            desk,
+            job: None,
+            log: new_log(),
+            following: None,
+            cancelling: Latest::default(),
+        }
+    }
+
+    pub fn job(&self) -> Option<&Job> {
+        self.job.as_ref()
+    }
+
+    pub fn of(&self, kind: JobKind) -> Option<&Job> {
+        self.job.as_ref().filter(|job| job.view.kind == kind)
+    }
+
+    pub fn running(&self) -> Option<&Job> {
+        self.job.as_ref().filter(|job| job.is_running())
+    }
+
+    /// Follows a job that has started to its end.
+    pub fn follow(&mut self, view: JobView, cx: &mut Context<Self>) {
+        let (id, kind) = (view.job_id.clone(), view.kind);
+        self.job = Some(Job {
+            view,
+            stage: SharedString::default(),
+            recording: None,
+            sweep: 0,
+            lines: Vec::new(),
+            lost: 0,
+        });
+        self.log = new_log();
+        self.following = Some(self.desk.follow(id, cx, Self::read));
+        cx.emit(JobNews::Started(kind));
+        cx.notify();
+    }
+
+    fn read(&mut self, update: JobUpdate, cx: &mut Context<Self>) {
+        let Some(job) = &mut self.job else { return };
+        let before = job.lines.len();
+        if update.dropped > 0 && job.lost == 0 {
+            self.log.splice(0..0, 1);
+        }
+        job.lost += update.dropped;
+        for event in update.events {
+            match event.event {
+                JobEventData::Progress(progress) => {
+                    job.stage = progress.message.into();
+                    if let Some(event) = progress.recording {
+                        job.sweep = event.segment_index.unwrap_or(job.sweep);
+                        let plays = event.phase == "recording";
+                        let before = job.recording.replace(event);
+                        if plays && before.is_none_or(|event| event.phase != "recording") {
+                            cx.emit(JobNews::Playing);
+                        }
+                    }
+                }
+                JobEventData::Log(line) => job.lines.push(line),
+                JobEventData::Status(_) => {}
+            }
+        }
+        let end = self.log.item_count();
+        self.log.splice(end..end, job.lines.len() - before);
+        job.view = update.job;
+        if !job.is_running() {
+            cx.emit(JobNews::Ended(job.view.kind));
+        }
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(job) = self.running() else { return };
+        let request = self.desk.cancel_job(job.view.job_id.clone(), cx);
+        self.cancelling
+            .ask(request, window, cx, |jobs, answer, _, _| {
+                // A job that ended in the meantime has nothing to cancel.
+                if let (Ok(view), Some(job)) = (answer, &mut jobs.job)
+                    && job.is_running()
+                    && job.view.job_id == view.job_id
+                {
+                    job.view = view;
+                }
+            });
+    }
+
+    /// Puts the job that has ended away.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.job.as_ref().is_some_and(|job| !job.is_running()) {
+            self.job = None;
+            cx.notify();
+        }
+    }
+
+    /// What the log shows, as text.
+    pub fn log_text(&self, cx: &App) -> String {
+        let lines = 0..self.log.item_count();
+        let lines = lines.filter_map(|at| log_line(self, at, cx));
+        lines.map(|(text, _)| format!("{text}\n")).collect()
+    }
+
+    /// The lines of the job so far, scrolled to the newest one.
+    pub fn log(&self, jobs: &Entity<Self>, cx: &App) -> AnyElement {
+        let c = Colors::get(cx);
+        let jobs = jobs.downgrade();
+        let lines = list(self.log.clone(), move |at, _, cx| {
+            let Some(jobs) = jobs.upgrade() else {
+                return div().into_any_element();
+            };
+            line(jobs.read(cx), at, cx)
+        })
+        .size_full();
+        div()
+            .id("job-log")
+            .role(Role::Log)
+            .aria_label(t(cx, "job_sheet_log"))
+            .size_full()
+            .px(theme::SPACE_3)
+            .py(theme::SPACE_2)
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.base)
+            .child(lines)
+            .into_any_element()
+    }
+}
+
+/// A line of the log and its colour. The lines that were lost stand first.
+fn log_line(jobs: &Jobs, at: usize, cx: &App) -> Option<(SharedString, Hsla)> {
+    let c = Colors::get(cx);
+    let job = jobs.job()?;
+    let lost = usize::from(job.lost > 0);
+    if at < lost {
+        let text = tf(
+            cx,
+            "job_log_lines_lost",
+            &[("count", &job.lost.to_string())],
+        );
+        return Some((text, c.warning));
+    }
+    let line = job.lines.get(at - lost)?;
+    let ink = match line.level {
+        LogLevel::Error => c.danger,
+        LogLevel::Warning => c.warning,
+        LogLevel::Success => c.success,
+        LogLevel::Progress => c.text,
+        LogLevel::Info => c.muted,
+    };
+    Some((line_text(job.view.kind, line, cx), ink))
+}
+
+fn line(jobs: &Jobs, at: usize, cx: &App) -> AnyElement {
+    let Some((text, ink)) = log_line(jobs, at, cx) else {
+        return div().into_any_element();
+    };
+    div()
+        .w_full()
+        .py(px(1.0))
+        .font(theme::code_font(cx))
+        .text_size(theme::TEXT_BADGE)
+        .line_height(px(18.0))
+        .text_color(ink)
+        .child(text)
+        .into_any_element()
+}
+
+/// A processing job writes in the language it started with; the other jobs give
+/// a key and its values.
+fn line_text(kind: JobKind, line: &LogLine, cx: &App) -> SharedString {
+    let Some(key) = line.key.as_deref().filter(|_| kind != JobKind::Brir) else {
+        return line.message.clone().into();
+    };
+    if key == "recording_share_mode_opened" {
+        let side = |name: &str| match line
+            .args
+            .get("share")
+            .and_then(|share| share[name].as_str())
+        {
+            Some("exclusive") => t(cx, "option_share_exclusive"),
+            _ => t(cx, "option_share_auto_convert"),
+        };
+        let (output, input) = (side("output"), side("input"));
+        return tf(cx, key, &[("output", &output), ("input", &input)]);
+    }
+    filled(key, &line.args, cx)
+}
+
+/// The text of `key` filled from what a job reported.
+pub fn filled(key: &str, values: &serde_json::Map<String, Value>, cx: &App) -> SharedString {
+    let values: Vec<(&str, String)> = values
+        .iter()
+        .map(|(name, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Array(list) => list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => other.to_string(),
+            };
+            (name.as_str(), text)
+        })
+        .collect();
+    let values: Vec<(&str, &str)> = values
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    tf(cx, key, &values)
+}
+
+pub fn kind_name(kind: JobKind, cx: &App) -> SharedString {
+    t(
+        cx,
+        match kind {
+            JobKind::Recording => "dialog_recording_title",
+            JobKind::Brir => "dialog_processing_title",
+            JobKind::OutputRecovery => "dialog_recovery_title",
+            JobKind::Update => "job_kind_update",
+        },
+    )
+}
+
+pub fn status_name(status: JobStatus, cx: &App) -> SharedString {
+    t(
+        cx,
+        match status {
+            JobStatus::Running => "webview_status_running",
+            JobStatus::CancelRequested => "webview_status_cancel_requested",
+            JobStatus::Succeeded => "webview_status_succeeded",
+            JobStatus::Failed => "webview_status_failed",
+            JobStatus::Cancelled => "webview_status_cancelled",
+        },
+    )
+}
+
+/// One line about where the job stands.
+pub fn state_line(job: &Job, cx: &App) -> SharedString {
+    match job.view.status {
+        JobStatus::Running => match &job.recording {
+            Some(event) => recording_line(event, cx),
+            None if job.stage.is_empty() => t(cx, "webview_status_running"),
+            // A processing job sends text, an update a key or plain English.
+            None => match job.stage.strip_prefix("Downloading: ") {
+                Some(share) => {
+                    let percent = share.trim_end_matches('%');
+                    tf(cx, "update_downloading_progress", &[("percent", percent)])
+                }
+                None => t(cx, &job.stage),
+            },
+        },
+        JobStatus::Failed => match &job.view.error {
+            Some(error) => problem::line(error, cx),
+            None => t(cx, "webview_status_failed"),
+        },
+        status => status_name(status, cx),
+    }
+}
+
+/// What a recording is doing, by the phase it reports.
+pub fn recording_line(event: &RecorderProgressEvent, cx: &App) -> SharedString {
+    match (event.phase.as_str(), &event.speaker) {
+        ("recording", Some(speaker)) => {
+            let index = event.segment_index.unwrap_or(0).to_string();
+            let total = event.segment_total.to_string();
+            tf(
+                cx,
+                "recording_status_recording_speaker",
+                &[("speaker", speaker), ("index", &index), ("total", &total)],
+            )
+        }
+        ("recording", None) => t(cx, "recording_status_recording_gap"),
+        ("devices", _) => t(cx, "recording_status_devices_ready"),
+        ("saving", _) => t(cx, "recording_status_saving"),
+        ("complete", _) => t(cx, "recording_status_complete"),
+        ("cancelled", _) => t(cx, "recording_status_cancelled"),
+        ("error", _) => t(cx, "recording_status_error"),
+        _ => t(cx, "recording_status_preparing"),
+    }
+}
+
+/// How far the job is, as a number and a bar.
+pub fn progress(id: &'static str, job: &Job, cx: &App) -> Div {
+    let c = Colors::get(cx);
+    let done = if job.view.status == JobStatus::Succeeded {
+        1.0
+    } else {
+        job.view.progress.clamp(0.0, 1.0)
+    };
+    let ink = match job.view.status {
+        JobStatus::Failed => c.danger,
+        JobStatus::Cancelled => c.muted,
+        _ => c.accent_ink,
+    };
+    h_flex()
+        .w_full()
+        .gap(theme::SPACE_3)
+        .child(
+            div().flex_1().child(
+                Progress::new(id)
+                    .value((done * 100.0) as f32)
+                    .color(ink)
+                    .accessibility_label(kind_name(job.view.kind, cx)),
+            ),
+        )
+        .child(
+            div()
+                .w(px(44.0))
+                .flex_none()
+                .text_right()
+                .font(theme::code_font(cx))
+                .text_size(theme::TEXT_BADGE)
+                .text_color(c.muted)
+                .child(format!("{:.0} %", done * 100.0)),
+        )
+}
+
+/// The folder a job that succeeded wrote into.
+pub fn output_folder(job: &Job) -> Option<String> {
+    let file = match job.view.result.as_ref()? {
+        JobResult::Brir(result) => &result.output_path,
+        JobResult::Recording(result) => &result.record_path,
+        JobResult::OutputRecovery(result) => return Some(result.output_dir.clone()),
+        _ => return None,
+    };
+    let folder = std::path::Path::new(file).parent()?;
+    Some(folder.to_string_lossy().into_owned())
+}
+
+/// Starts a job and follows it. The refusal goes to `refused`.
+pub fn start<V: 'static>(
+    starting: &mut Latest,
+    jobs: &Entity<Jobs>,
+    request: Request<JobView>,
+    window: &Window,
+    cx: &mut Context<V>,
+    refused: impl FnOnce(&mut V, ServiceError, &mut Window, &mut Context<V>) + 'static,
+) {
+    let jobs = jobs.clone();
+    starting.ask(
+        request,
+        window,
+        cx,
+        move |view, answer, window, cx| match answer {
+            Ok(job) => jobs.update(cx, |jobs, cx| jobs.follow(job, cx)),
+            Err(error) => refused(view, error, window, cx),
+        },
+    );
+}
+
+/// The stage, the bar and the log of a processing job.
+pub fn report(jobs: &Entity<Jobs>, cx: &App) -> Div {
+    let this = jobs.read(cx);
+    let c = Colors::get(cx);
+    v_flex()
+        .w_full()
+        .gap(theme::SPACE_3)
+        .when_some(this.job(), |column, job| {
+            let failed = job.view.status == JobStatus::Failed;
+            column
+                .child(
+                    div()
+                        .text_size(theme::TEXT_UI)
+                        .line_height(px(20.0))
+                        .when(failed, |div| div.text_color(c.danger))
+                        .child(state_line(job, cx)),
+                )
+                .child(progress("job-progress", job, cx))
+        })
+        .child(div().h(px(280.0)).child(this.log(jobs, cx)))
+}

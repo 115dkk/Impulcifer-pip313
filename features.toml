@@ -129,6 +129,52 @@ status = "implemented"
 tests = ["impulcifer-app::startup_choice_follows_argument_marker_setting_default", "impulcifer-app::startup_returns_to_tauri_after_a_native_start_without_a_frame"]
 
 [[feature]]
+id = "native.desk"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_overtaken_answer_never_arrives", "impulcifer-native::a_panic_of_the_service_is_an_error_and_the_desk_works_on", "impulcifer-native::pages_change_while_the_devices_are_still_being_listed", "impulcifer-policy::only_the_desk_of_the_native_screen_names_operations"]
+note = "ADR 0023: every request of the native screen runs on the background executor; the crate's clippy.toml forbids file, process and waiting calls elsewhere"
+
+[[feature]]
+id = "native.skins"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::a_recording_and_every_input_outlive_skin_theme_and_language"]
+note = "Stable (tabs) and Studio (sidebar and cards), after the 2.x CustomTkinter screen, arrange one set of pages"
+
+[[feature]]
+id = "native.recording"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_output_with_too_few_channels_is_asked_about", "impulcifer-native::the_target_of_a_recording_follows_the_folder_that_was_picked"]
+
+[[feature]]
+id = "native.processing"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli"]
+note = "the options stand in one table (options.rs); an option that is not offered is not sent"
+
+[[feature]]
+id = "native.close_during_a_job"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::closing_the_window_during_a_job_asks_first"]
+
+[[feature]]
+id = "native.catalogue"
+kind = "i18n"
+status = "implemented"
+tests = ["impulcifer-native::every_text_of_the_screen_is_in_the_catalogue_of_every_language", "impulcifer-native::translated_errors_are_still_worded_so_by_the_service"]
+
+[[feature]]
+id = "native.data_dir"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::bundled_data_is_found_on_each_system"]
+note = "the data folder of an installed app is found as in the Tauri shell, without Tauri"
+
+[[feature]]
 id = "app.no_console_window"
 kind = "app"
 status = "implemented"

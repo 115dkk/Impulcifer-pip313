@@ -21,9 +21,9 @@ use args::Args;
 use impulcifer_jobs::registry::{JobRegistry, panic_message};
 use impulcifer_types::audio::AudioBackend;
 use impulcifer_types::constants::SPEAKER_NAMES;
-use impulcifer_types::ipc::{ErrorCode, IpcMethod};
+use impulcifer_types::ipc::IpcMethod;
 use impulcifer_types::job::JobSnapshot;
-use operations::{Frontend, Operations, ServiceError, Skin, TestSignalCheck, Theme};
+use operations::{Frontend, Operations, ProjectLink, ServiceError, Skin, TestSignalCheck, Theme};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -329,36 +329,20 @@ impl ImpulciferService {
             }
             IpcMethod::OpenPath => {
                 args.count(0, 1)?;
-                let raw = match args.optional_string(0, "path")? {
-                    None => json!(operations.data_dir.to_string_lossy()),
-                    Some(path) => json!(path),
-                };
-                let target = raw.as_str().map(str::trim).filter(|s| !s.is_empty());
-                let target = target
-                    .filter(|path| std::path::Path::new(path).is_dir())
-                    .ok_or_else(|| {
-                        ServiceError::new(
-                            ErrorCode::FileNotFound,
-                            "Folder does not exist.",
-                            json!({"path":raw}),
-                            false,
-                        )
-                    })?;
-                operations.host.open_path(target).map_err(internal)?;
-                Ok(json!({"path":target}))
+                let path = args.optional_string(0, "path")?;
+                Ok(json!({"path":operations.open_folder(path.as_deref())?}))
             }
             IpcMethod::OpenUrl => {
                 args.count(1, 1)?;
                 let name = args.string(0, "name", None)?;
-                let url = match name.as_str() {
-                    "original_repo" => "https://github.com/jaakkopasanen/Impulcifer",
-                    "fork_repo" => "https://github.com/115dkk/Impulcifer-pip313",
-                    "report_bug" => "https://github.com/115dkk/Impulcifer-pip313/issues/new",
-                    "license" => "https://github.com/115dkk/Impulcifer-pip313/blob/master/LICENSE",
+                let link = match name.as_str() {
+                    "original_repo" => ProjectLink::OriginalRepo,
+                    "fork_repo" => ProjectLink::ForkRepo,
+                    "report_bug" => ProjectLink::ReportBug,
+                    "license" => ProjectLink::License,
                     _ => return Err(args::invalid("Unknown project link.")),
                 };
-                operations.host.open_url(url).map_err(internal)?;
-                Ok(json!({"url":url}))
+                Ok(json!({"url":operations.open_link(link)?}))
             }
             IpcMethod::SelectFile => {
                 args.count(0, 1)?;

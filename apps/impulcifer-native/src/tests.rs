@@ -1,0 +1,477 @@
+#![allow(clippy::disallowed_methods, reason = "a test may wait")]
+
+//! The whole screen over a real service, with devices that exist nowhere. GPUI's
+//! test dispatcher runs the background work on the test's own thread and only
+//! when told to; the jobs of the service run on theirs.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::Root;
+use gpui_kit::component::input::InputState;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, TestAppContext, VisualTestContext,
+    Window, px, size,
+};
+use impulcifer_jobs::registry::JobRegistry;
+use impulcifer_service::ImpulciferService;
+use impulcifer_service::settings::{LANGUAGES, catalog, default_path, saved_language};
+use tempfile::TempDir;
+
+use crate::desk::{Desk, JobKind, JobStatus, Skin, ThemeChoice};
+use crate::options;
+use crate::pages::Page;
+use crate::shell::Shell;
+
+#[path = "../examples/stand_in/backend.rs"]
+mod stand_in;
+use stand_in::StandIn;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+struct Screen<'a> {
+    cx: &'a mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    /// Settings and recordings of this screen.
+    home: TempDir,
+}
+
+impl<'a> Screen<'a> {
+    async fn open(devices: StandIn, language: &str, cx: &'a mut TestAppContext) -> Self {
+        // Jobs run on threads of their own and wake this one.
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join("settings.json");
+        let saved = serde_json::json!({"language": language, "language_selected": true});
+        std::fs::write(&settings, saved.to_string()).unwrap();
+        cx.update(|cx| {
+            crate::set_up(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (desk, errands) = Desk::over(|host| {
+            ImpulciferService::with_dependencies(
+                host,
+                settings,
+                Box::new(devices),
+                JobRegistry::new(),
+                root().join("data"),
+            )
+        });
+        let (boot, preferences) = crate::get_ready(&desk, errands, &mut cx.to_async())
+            .await
+            .unwrap();
+        let mut shell = None;
+        // So tall that no control has to be scrolled to.
+        let window = cx.open_window(size(px(1000.0), px(4000.0)), |window, cx| {
+            let view = cx.new(|cx| Shell::new(desk, boot, preferences, window, cx));
+            shell = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        Self {
+            cx,
+            window: window.into(),
+            shell: shell.unwrap(),
+            home,
+        }
+    }
+
+    fn with<R>(&mut self, act: impl FnOnce(&Entity<Shell>, &mut Window, &mut App) -> R) -> R {
+        let shell = self.shell.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                let result = act(&shell, window, cx);
+                window.render_frame(cx);
+                result
+            })
+            .unwrap()
+    }
+
+    fn read<R>(&mut self, look: impl FnOnce(&Shell, &App) -> R) -> R {
+        self.with(|shell, _, cx| look(shell.read(cx), cx))
+    }
+
+    fn go(&mut self, page: Page) {
+        self.with(|shell, _, cx| shell.update(cx, |shell, cx| shell.go(page, cx)));
+    }
+
+    /// Presses a control, and lets what it asks for come back.
+    fn click(&mut self, id: &'static str) {
+        self.with(|_, window, cx| window.click(id, cx));
+        self.cx.run_until_parked();
+    }
+
+    /// Chooses another entry of a list with the keyboard.
+    fn choose(&mut self, id: &'static str, key: &str, times: usize) {
+        self.click(id);
+        self.with(|_, window, cx| {
+            for _ in 0..times {
+                window.press(key, cx);
+            }
+            window.press("enter", cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn type_into(&mut self, state: &Entity<InputState>, text: &str) {
+        self.with(|_, window, cx| {
+            crate::form::enter(state, text.to_owned(), window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn shows(&mut self, id: &'static str) -> bool {
+        self.with(|_, window, _| window.try_find(id).is_some())
+    }
+
+    fn wait(&mut self, what: &str, until: impl Fn(&Shell, &App) -> bool) {
+        let started = Instant::now();
+        loop {
+            self.cx.run_until_parked();
+            if self.read(&until) {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(240),
+                "waited in vain: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn job(&mut self) -> Option<(JobKind, JobStatus)> {
+        self.read(|shell, cx| shell.job(cx).map(|job| (job.view.kind, job.view.status)))
+    }
+
+    fn wait_for_job(&mut self, status: JobStatus) {
+        self.wait(&format!("a job that is {status:?}"), |shell, cx| {
+            shell
+                .job(cx)
+                .is_some_and(|job| job.view.status == status || job.view.status.is_terminal())
+        });
+        assert_eq!(self.job().map(|(_, status)| status), Some(status));
+    }
+
+    /// Fills in a folder and starts to record, up to the question that stands
+    /// before every recording.
+    fn ask_to_record(&mut self) {
+        let folder = self.home.path().join("recordings");
+        let field = self.read(|shell, cx| shell.recorder().read(cx).folder().clone());
+        self.type_into(&field, folder.to_str().unwrap());
+        self.click("record");
+        assert!(self.shows("confirm"));
+    }
+}
+
+#[gpui_kit::test]
+async fn a_recording_and_every_input_outlive_skin_theme_and_language(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    screen.go(Page::Processing);
+    let measurement = screen.read(|shell, cx| shell.processing().read(cx).folder().clone());
+    screen.type_into(&measurement, "D:/measurement");
+    screen.click("do_room_correction");
+    let request = |shell: &Shell, cx: &App| {
+        let page = shell.processing().read(cx);
+        format!("{:?}", page.request(cx).ok().unwrap())
+    };
+    let before = screen.read(request);
+    assert!(before.contains("do_room_correction: false"), "{before}");
+
+    screen.go(Page::Recorder);
+    screen.ask_to_record();
+    screen.click("confirm");
+    screen.wait("the first speaker", |shell, cx| {
+        shell.job(cx).is_some_and(|job| job.sweep == 1)
+    });
+    let id = screen.read(|shell, cx| shell.job(cx).unwrap().view.job_id.clone());
+
+    screen.go(Page::Settings);
+    screen.choose("skin", "down", 1);
+    screen.choose("theme", "down", 1);
+    screen.choose("language", "down", 1);
+    let looks = screen.read(|shell, _| {
+        let now = shell.preferences();
+        (now.skin, now.theme, now.language.clone())
+    });
+    assert_eq!(looks, (Skin::Studio, ThemeChoice::Light, "ko".to_owned()));
+    let text = screen.with(|_, _, cx| crate::strings::t(cx, "sidebar_settings"));
+    assert_eq!(
+        text,
+        catalog("ko").translate("sidebar_settings", &serde_json::json!({}))
+    );
+
+    assert_eq!(screen.read(request), before);
+    let folder = screen.home.path().join("recordings");
+    let kept = screen.read(|shell, cx| {
+        let field = shell.recorder().read(cx).folder();
+        field.read(cx).value().to_string()
+    });
+    assert_eq!(kept, folder.to_str().unwrap());
+
+    // Still the same recording, which goes on and is cancelled from here.
+    let at = screen.read(|shell, cx| shell.job(cx).unwrap().view.progress);
+    screen.wait("the recording going on", |shell, cx| {
+        shell.job(cx).unwrap().view.progress > at
+    });
+    screen.click("cancel-job");
+    screen.wait_for_job(JobStatus::Cancelled);
+    let last = screen.read(|shell, cx| shell.job(cx).unwrap().view.job_id.clone());
+    assert_eq!(last, id);
+}
+
+/// Nothing is run between the frames here, as if the audio system took its time:
+/// the devices are asked for beside the window, never by drawing or by a click.
+#[gpui_kit::test]
+async fn pages_change_while_the_devices_are_still_being_listed(cx: &mut TestAppContext) {
+    let devices = StandIn::new(1.0);
+    let listed = devices.listed.clone();
+    let mut screen = Screen::open(devices, "en", cx).await;
+    for page in Page::ALL {
+        screen.go(page);
+    }
+    screen.go(Page::Recorder);
+    screen.with(|_, window, cx| window.click("refresh-devices", cx));
+    screen.go(Page::Settings);
+    assert_eq!(listed.load(Ordering::SeqCst), 0);
+    screen.wait("the devices", |shell, cx| {
+        shell.recorder().read(cx).devices().is_some()
+    });
+    assert_eq!(listed.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+async fn an_output_with_too_few_channels_is_asked_about(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    let speakers = screen.read(|shell, cx| shell.recorder().read(cx).speakers().clone());
+    screen.type_into(&speakers, "BL,BR");
+    screen.with(|shell, window, cx| {
+        shell.update(cx, |shell, cx| {
+            let page = shell.recorder().clone();
+            page.update(cx, |page, cx| page.layout().choose("7.1", window, cx));
+        });
+    });
+    screen.ask_to_record();
+    screen.click("confirm");
+    assert_eq!(screen.job(), None);
+    screen.click("cancel");
+    assert!(!screen.shows("confirm"));
+    assert_eq!(screen.job(), None);
+
+    screen.click("record");
+    screen.click("confirm");
+    screen.click("confirm");
+    screen.wait_for_job(JobStatus::Running);
+    screen.click("cancel-job");
+    screen.wait_for_job(JobStatus::Cancelled);
+}
+
+#[gpui_kit::test]
+async fn closing_the_window_during_a_job_asks_first(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    screen.ask_to_record();
+    screen.click("confirm");
+    screen.wait_for_job(JobStatus::Running);
+
+    let close = |screen: &mut Screen| {
+        let mut window = VisualTestContext::from_window(screen.window, screen.cx);
+        window.simulate_close()
+    };
+    assert!(!close(&mut screen));
+    screen.cx.run_until_parked();
+    screen.click("cancel");
+    assert_eq!(screen.job(), Some((JobKind::Recording, JobStatus::Running)));
+
+    assert!(!close(&mut screen));
+    screen.cx.run_until_parked();
+    screen.click("confirm");
+    screen.wait_for_job(JobStatus::Cancelled);
+}
+
+fn demo() -> TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(root().join("data/demo")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, folder.path().join(path.file_name().unwrap())).unwrap();
+    }
+    folder
+}
+
+/// Every file below `folder`, without the time that the README names.
+fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let time = regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}").unwrap();
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).unwrap();
+            if path.ends_with("README.md") {
+                let text = String::from_utf8(bytes).unwrap();
+                assert!(time.is_match(&text));
+                bytes = time.replace(&text, "now").into_owned().into_bytes();
+            }
+            let name = path.strip_prefix(folder).unwrap();
+            files.push((name.to_string_lossy().into_owned(), bytes));
+        }
+    }
+    files.sort();
+    files
+}
+
+#[gpui_kit::test]
+async fn an_untouched_brir_page_writes_the_files_of_the_cli(cx: &mut TestAppContext) {
+    let (here, there) = (demo(), demo());
+    let before = files(here.path()).len();
+    // The CLI speaks the language of the person's own settings.
+    let language = saved_language(&default_path());
+    let mut screen = Screen::open(StandIn::new(1.0), &language, cx).await;
+    screen.go(Page::Processing);
+    let folder = screen.read(|shell, cx| shell.processing().read(cx).folder().clone());
+    screen.type_into(&folder, here.path().to_str().unwrap());
+    screen.click("generate-brir");
+    screen.wait_for_job(JobStatus::Succeeded);
+    let lines = screen.read(|shell, cx| shell.job(cx).unwrap().lines.len());
+    screen.click("copy-log");
+    let log = screen.cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(lines > 10 && log.lines().count() >= lines, "{log}");
+
+    let command = ["impulcifer", "--dir_path", there.path().to_str().unwrap()];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = impulcifer_cli::run(&command.map(str::to_owned), &mut out, &mut err);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+
+    let (ours, theirs) = (files(here.path()), files(there.path()));
+    assert!(ours.len() > before);
+    let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+        files.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(&ours), names(&theirs));
+    for ((name, ours), (_, theirs)) in ours.iter().zip(&theirs) {
+        assert!(ours == theirs, "{name} is not the same");
+    }
+}
+
+/// A path from the system's dialog is looked up like a typed one, and what was
+/// asked about the folder before it is forgotten.
+#[gpui_kit::test]
+async fn the_target_of_a_recording_follows_the_folder_that_was_picked(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    let field = screen.read(|shell, cx| shell.recorder().read(cx).folder().clone());
+    let (first, second) = (
+        screen.home.path().join("first"),
+        screen.home.path().join("second"),
+    );
+    screen.type_into(&field, first.to_str().unwrap());
+    screen.with(|_, window, cx| {
+        window.click((ElementId::from("browse"), "record-folder"), cx);
+    });
+    screen
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![second]));
+    screen.cx.run_until_parked();
+    screen
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    screen.cx.run_until_parked();
+    let landing = screen.read(|shell, cx| {
+        let page = shell.recorder().read(cx);
+        page.landing().map(str::to_owned)
+    });
+    let landing = landing.unwrap();
+    assert!(landing.contains("second"), "{landing}");
+}
+
+/// A key that is missing would stand on the screen as it is.
+#[test]
+fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
+    // A name in a call of `text` is one of the service's.
+    let shape = regex::Regex::new(r#"(\btext\()?"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)""#).unwrap();
+    let placeholder = regex::Regex::new(r"\{([a-z_]+)\}").unwrap();
+    let mut named = BTreeSet::new();
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !path.ends_with("tests.rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let found = shape.captures_iter(&source);
+                let found = found.filter(|found| found.get(1).is_none());
+                named.extend(found.map(|found| found[2].to_owned()));
+            }
+        }
+    }
+    let english = catalog("en").strings;
+    // The other names in the code: options of the job and gaps in a text.
+    let parts = options::CARDS.iter().flat_map(|card| card.parts);
+    let ids: BTreeSet<&str> = parts
+        .flat_map(|part| {
+            options::options_of(part)
+                .map(|option| option.id)
+                .chain([part.id])
+        })
+        .chain(options::CARDS.iter().map(|card| card.id))
+        .collect();
+    let gaps: BTreeSet<String> = english
+        .values()
+        .filter_map(|text| text.as_str())
+        .flat_map(|text| {
+            placeholder
+                .captures_iter(text)
+                .map(|found| found[1].to_owned())
+        })
+        .collect();
+    named.retain(|name| {
+        english.contains_key(name) || !(ids.contains(name.as_str()) || gaps.contains(name))
+    });
+    assert!(named.len() > 250, "found only {}", named.len());
+    for (language, _) in LANGUAGES {
+        let catalog = catalog(language);
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|name| !catalog.strings.contains_key(name.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "{language}: {missing:?}");
+    }
+}
+
+/// `problem.rs` translates an error of the service by its English message. One
+/// that has been reworded would be shown in English again.
+#[test]
+fn translated_errors_are_still_worded_so_by_the_service() {
+    let quoted = regex::Regex::new(r#""([A-Z][^"]+\.)""#).unwrap();
+    let source = include_str!("problem.rs");
+    let messages: Vec<&str> = quoted
+        .captures_iter(source)
+        .map(|found| found.get(1).unwrap().as_str())
+        .collect();
+    assert!(messages.len() > 8, "found only {messages:?}");
+    let mut service = String::new();
+    let mut folders = vec![root().join("crates/impulcifer-service/src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                service.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let gone: Vec<_> = messages
+        .iter()
+        .filter(|message| !service.contains(&format!("\"{message}\"")))
+        .collect();
+    assert!(gone.is_empty(), "{gone:?}");
+}

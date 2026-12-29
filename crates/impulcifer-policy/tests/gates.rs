@@ -607,7 +607,8 @@ fn test_fn_exists(crate_dir: &Path, test_name: &str) -> bool {
     let needle = format!("fn {test_name}(");
     for file in rust_files(crate_dir) {
         let src = fs::read_to_string(&file).unwrap();
-        if src.contains(&needle) && src.contains("#[test]") {
+        let has_tests = src.contains("#[test]") || src.contains("#[gpui_kit::test");
+        if src.contains(&needle) && has_tests {
             return true;
         }
     }
@@ -677,6 +678,23 @@ fn implemented_features_have_existing_tests() {
         "feature registry violations:\n{}",
         failures.join("\n")
     );
+}
+
+/// ADR 0023: whatever the native screen wants from the service it asks of its
+/// `Desk`, which works beside the thread that draws. A page that called
+/// `Operations` itself would hold the window still for as long as that takes.
+#[test]
+fn only_the_desk_of_the_native_screen_names_operations() {
+    let src = repo_root().join("apps/impulcifer-native/src");
+    let naming: Vec<PathBuf> = rust_files(&src)
+        .into_iter()
+        .filter(|file| {
+            strip_comments_and_strings(&fs::read_to_string(file).unwrap())
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == "Operations")
+        })
+        .collect();
+    assert_eq!(naming, [src.join("desk.rs")]);
 }
 
 /// The scripts of the 3.x app (page, initialization scripts, smoke driver).

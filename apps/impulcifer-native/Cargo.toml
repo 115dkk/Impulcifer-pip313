@@ -11,8 +11,17 @@ workspace = true
 # The native screen (ADR 0023). A library: impulcifer-app links it on the
 # desktop and starts either this or the Tauri shell. Never on Android.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-impulcifer-types = { path = "../../crates/impulcifer-types" }
+impulcifer-audio-io = { path = "../../crates/impulcifer-audio-io", features = ["native"] }
 impulcifer-jobs = { path = "../../crates/impulcifer-jobs" }
 impulcifer-service = { path = "../../crates/impulcifer-service", features = ["native-audio"] }
+impulcifer-types = { path = "../../crates/impulcifer-types" }
+async-channel = "2"
 # Pre-1.0: pinned exactly, and moved to a new release together with Coy.
 gpui-kit = "=1.0.0"
+serde_json.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+impulcifer-cli = { path = "../../crates/impulcifer-cli" }
+regex.workspace = true
+tempfile = "3"
