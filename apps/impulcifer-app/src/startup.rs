@@ -5,7 +5,11 @@
 //! setting, so a marker file stands beside the settings from just before the
 //! screen starts until the frame is there. A start that finds the marker shows
 //! the Tauri screen and puts the setting back.
+//!
+//! The starting program keeps the marker locked, so that a second start beside
+//! it, such as a double click taken twice, is not told from a failure.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use impulcifer_service::settings::{self, Settings};
@@ -15,16 +19,9 @@ const NATIVE: &str = "native";
 const WEBVIEW: &str = "webview";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frontend {
+enum Frontend {
     Webview,
     Native,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Choice {
-    frontend: Frontend,
-    /// The last native start ended before its first frame.
-    native_failed: bool,
 }
 
 /// `ctk`, which 2.x saved, and every name unknown here mean the Tauri screen.
@@ -36,77 +33,116 @@ fn named(value: &str) -> Frontend {
     }
 }
 
-fn choose(argument: Option<&str>, marker_left: bool, saved: Option<&str>) -> Choice {
-    let frontend = match argument {
+fn choose(argument: Option<&str>, last: LastStart, saved: Option<&str>) -> Frontend {
+    match argument {
         Some(value) => named(value),
-        None if marker_left => Frontend::Webview,
+        None if last == LastStart::Failed => Frontend::Webview,
         None => saved.map_or(Frontend::Webview, named),
-    };
-    Choice {
-        frontend,
-        native_failed: marker_left,
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastStart {
+    Shown,
+    /// Another program is starting the native screen right now.
+    Running,
+    Failed,
+}
+
 /// The marker of a native start that has not shown a frame yet.
-pub struct Marker(PathBuf);
+pub struct Marker {
+    path: PathBuf,
+    /// Holds the lock; none while another start owns the marker.
+    file: Option<File>,
+}
+
+fn marker_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("native-starting")
+}
+
+fn last_start(marker: &Path) -> LastStart {
+    match File::options().read(true).write(true).open(marker) {
+        Err(_) => LastStart::Shown,
+        Ok(file) => match file.try_lock() {
+            Err(TryLockError::WouldBlock) => LastStart::Running,
+            _ => LastStart::Failed,
+        },
+    }
+}
 
 impl Marker {
-    fn beside(settings_path: &Path) -> Self {
-        Self(settings_path.with_file_name("native-starting"))
-    }
-
-    fn set(&self) {
-        // Without the marker a failed start is not noticed; the start itself
-        // is as good as with it.
-        let written = self
-            .0
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&self.0, []));
-        if let Err(error) = written {
-            eprintln!("could not write {}: {error}", self.0.display());
+    fn set(path: PathBuf) -> std::io::Result<Self> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
         }
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        let file = match file.try_lock() {
+            Err(TryLockError::WouldBlock) => None,
+            _ => Some(file),
+        };
+        Ok(Self { path, file })
     }
 
     /// The first frame is on the screen.
     pub fn clear(self) {
-        if let Err(error) = std::fs::remove_file(&self.0)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", self.0.display());
+        if self.file.is_some() {
+            forget(&self.path);
         }
     }
 }
 
-/// The marker of the native start to make, or `None` for the Tauri screen.
-pub fn native_start() -> Option<Marker> {
+fn forget(marker: &Path) {
+    if let Err(error) = std::fs::remove_file(marker)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("could not remove {}: {error}", marker.display());
+    }
+}
+
+/// What the start of the desktop app shows.
+pub enum Start {
+    Native(Marker),
+    /// `native_failed`: the native screen was to be shown, but its last start
+    /// ended before a frame, and the page says so.
+    Webview {
+        native_failed: bool,
+    },
+}
+
+pub fn from_environment() -> Start {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     decide(&arguments, &settings::default_path())
 }
 
-fn decide(arguments: &[String], settings_path: &Path) -> Option<Marker> {
+fn decide(arguments: &[String], settings_path: &Path) -> Start {
     let argument = arguments
         .iter()
         .rev()
         .find_map(|argument| argument.strip_prefix(ARGUMENT));
-    let marker = Marker::beside(settings_path);
+    let path = marker_path(settings_path);
+    let last = last_start(&path);
     let saved = settings::saved_frontend(settings_path);
-    let choice = choose(argument, marker.0.exists(), saved.as_deref());
-    if choice.native_failed && saved.as_deref() == Some(NATIVE) {
+    let frontend = choose(argument, last, saved.as_deref());
+    let native_failed = last == LastStart::Failed;
+    if native_failed && saved.as_deref() == Some(NATIVE) {
         // Tried again without being asked, it would fail at every other start.
         Settings::new(settings_path.to_owned()).set("frontend", WEBVIEW);
     }
-    match choice.frontend {
-        Frontend::Native => {
-            marker.set();
-            Some(marker)
-        }
-        Frontend::Webview => {
-            marker.clear();
-            None
+    if frontend == Frontend::Native {
+        match Marker::set(path.clone()) {
+            Ok(marker) => return Start::Native(marker),
+            // A failure would go unnoticed, and every start would repeat it.
+            Err(error) => eprintln!("could not write {}: {error}", path.display()),
         }
     }
+    if native_failed {
+        forget(&path);
+    }
+    Start::Webview { native_failed }
 }
 
 #[cfg(test)]
@@ -151,29 +187,32 @@ mod tests {
         }
     }
 
+    fn is_native(start: &Start) -> bool {
+        matches!(start, Start::Native(_))
+    }
+
     #[test]
     fn startup_choice_follows_argument_marker_setting_default() {
         use Frontend::{Native, Webview};
-        for (argument, marker, saved, frontend) in [
-            (None, false, None, Webview),
-            (None, false, Some("webview"), Webview),
-            (None, false, Some("native"), Native),
+        use LastStart::{Failed, Running, Shown};
+        for (argument, last, saved, frontend) in [
+            (None, Shown, None, Webview),
+            (None, Shown, Some("webview"), Webview),
+            (None, Shown, Some("native"), Native),
             // 2.x saved this for CustomTkinter, which 3.x does not have.
-            (None, false, Some("ctk"), Webview),
-            (None, false, Some("qt"), Webview),
-            (None, true, Some("native"), Webview),
-            (Some("native"), false, None, Native),
-            (Some("native"), true, Some("webview"), Native),
-            (Some("webview"), false, Some("native"), Webview),
-            (Some("ctk"), false, Some("native"), Webview),
+            (None, Shown, Some("ctk"), Webview),
+            (None, Shown, Some("qt"), Webview),
+            (None, Failed, Some("native"), Webview),
+            (None, Running, Some("native"), Native),
+            (Some("native"), Shown, None, Native),
+            (Some("native"), Failed, Some("webview"), Native),
+            (Some("webview"), Shown, Some("native"), Webview),
+            (Some("ctk"), Shown, Some("native"), Webview),
         ] {
             assert_eq!(
-                choose(argument, marker, saved),
-                Choice {
-                    frontend,
-                    native_failed: marker
-                },
-                "{argument:?} {marker} {saved:?}"
+                choose(argument, last, saved),
+                frontend,
+                "{argument:?} {last:?} {saved:?}"
             );
         }
     }
@@ -182,23 +221,56 @@ mod tests {
     fn startup_returns_to_tauri_after_a_native_start_without_a_frame() {
         let home = Home::new();
         home.save("native");
-        // The first start shows no frame: its marker stays.
-        assert!(decide(&[], &home.settings()).is_some());
+        // The first start ends without a frame: its marker stays, its lock goes.
+        assert!(is_native(&decide(&[], &home.settings())));
         // The second one falls back, puts the setting back and forgets the marker.
-        assert!(decide(&[], &home.settings()).is_none());
+        assert!(matches!(
+            decide(&[], &home.settings()),
+            Start::Webview {
+                native_failed: true
+            }
+        ));
         assert_eq!(home.saved()["frontend"], "webview");
         assert_eq!(home.saved()["other"], 17);
-        assert!(!Marker::beside(&home.settings()).0.exists());
+        assert!(!marker_path(&home.settings()).exists());
         // Chosen again, it is tried again; a frame clears the marker.
         home.save("native");
-        decide(&[], &home.settings()).unwrap().clear();
-        assert!(decide(&[], &home.settings()).is_some());
+        match decide(&[], &home.settings()) {
+            Start::Native(marker) => marker.clear(),
+            Start::Webview { .. } => panic!("not tried again"),
+        }
+        assert!(is_native(&decide(&[], &home.settings())));
+    }
+
+    #[test]
+    fn startup_beside_a_running_native_start_is_no_failure() {
+        let home = Home::new();
+        home.save("native");
+        let first = decide(&[], &home.settings());
+        let second = decide(&[], &home.settings());
+        assert!(is_native(&first) && is_native(&second));
+        assert_eq!(home.saved()["frontend"], "native");
+        // The second one's frame says nothing about the first.
+        if let Start::Native(marker) = second {
+            marker.clear();
+        }
+        assert!(marker_path(&home.settings()).exists());
+        drop(first);
+        assert!(!is_native(&decide(&[], &home.settings())));
+    }
+
+    #[test]
+    fn startup_without_a_marker_file_shows_tauri() {
+        let home = Home::new();
+        home.save("native");
+        std::fs::create_dir(marker_path(&home.settings())).unwrap();
+        assert!(!is_native(&decide(&[], &home.settings())));
     }
 
     #[test]
     fn startup_without_settings_shows_tauri_and_writes_nothing() {
         let home = Home::new();
-        assert!(decide(&[], &home.settings()).is_none());
+        assert!(!is_native(&decide(&[], &home.settings())));
         assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
     }
 
@@ -206,6 +278,6 @@ mod tests {
     fn startup_takes_the_last_frontend_argument() {
         let home = Home::new();
         let arguments = ["--frontend=webview", "x", "--frontend=native"].map(String::from);
-        assert!(decide(&arguments, &home.settings()).is_some());
+        assert!(is_native(&decide(&arguments, &home.settings())));
     }
 }

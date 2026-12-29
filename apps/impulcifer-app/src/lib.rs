@@ -337,10 +337,12 @@ pub fn run() {
     #[cfg(windows)]
     velopack::VelopackApp::build().run();
     #[cfg(not(target_os = "android"))]
-    if let Some(marker) = startup::native_start() {
-        impulcifer_native::run(|| marker.clear());
-        return;
-    }
+    let native_failed = match startup::from_environment() {
+        startup::Start::Native(marker) => {
+            return impulcifer_native::run(|| marker.clear());
+        }
+        startup::Start::Webview { native_failed } => native_failed,
+    };
     let smoke = smoke::SmokeConfig::from_environment()
         .expect("invalid smoke startup configuration")
         .map(Arc::new);
@@ -409,6 +411,11 @@ pub fn run() {
                 let _ = config;
             }
             builder = builder.initialization_script(BRIDGE_JS);
+            #[cfg(not(target_os = "android"))]
+            if native_failed {
+                builder = builder
+                    .initialization_script("window.__impulciferNativeFailed = true;");
+            }
             if let Some(driver) = smoke.as_ref().and_then(|config| config.driver.as_ref()) {
                 builder = builder.initialization_script(driver);
             }

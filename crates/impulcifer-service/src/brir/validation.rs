@@ -97,6 +97,46 @@ fn field_error(error: &ConfigError, field: &str) -> ServiceError {
     )
 }
 
+/// JSON cannot carry NaN or infinity; a number a screen parsed from text can be
+/// either, and would end as an unwritable sample after all the work.
+fn finite_numbers(config: &ProcessingConfig) -> Result<(), ServiceError> {
+    let decay = match &config.decay {
+        Some(DecaySpec::Uniform(seconds)) => vec![*seconds],
+        Some(DecaySpec::PerChannel(channels)) => channels.values().copied().collect(),
+        None => Vec::new(),
+    };
+    let numbers = [
+        ("target_level", config.target_level),
+        ("specific_limit", Some(config.specific_limit)),
+        ("generic_limit", Some(config.generic_limit)),
+        ("bass_boost_gain", Some(config.bass_boost_gain)),
+        ("bass_boost_fc", Some(config.bass_boost_fc)),
+        ("bass_boost_q", Some(config.bass_boost_q)),
+        ("tilt", Some(config.tilt)),
+        ("head_ms", Some(config.head_ms)),
+        ("head_radius", config.head_radius),
+        (
+            "mic_deviation_strength",
+            Some(config.mic_deviation_strength),
+        ),
+        ("vbass_hp", Some(config.vbass_hp)),
+    ];
+    let broken = numbers
+        .into_iter()
+        .filter_map(|(field, value)| Some((field, value?)))
+        .chain(decay.into_iter().map(|seconds| ("decay", seconds)))
+        .find(|(_, value)| !value.is_finite());
+    match broken {
+        None => Ok(()),
+        Some((field, _)) => Err(ServiceError::new(
+            ErrorCode::InvalidRequest,
+            format!("{field} must be a finite number."),
+            json!({"field":field}),
+            false,
+        )),
+    }
+}
+
 /// Apply every request rule to a request built in Rust, in the order the JSON
 /// request reports them.
 pub(crate) fn validate(request: Request) -> Result<Request, ServiceError> {
@@ -117,6 +157,7 @@ pub(crate) fn validate(request: Request) -> Result<Request, ServiceError> {
     ] {
         *text = text.as_deref().and_then(set_text).map(str::to_owned);
     }
+    finite_numbers(&config)?;
     config.room_tuning2_bands = config.room_tuning2_bands.trim().to_owned();
     config.vbass_freq = clamp_crossover(f64::from(config.vbass_freq)) as u32;
     one_of(FR_COMBINATION, Some(&config.fr_combination_method))?;
@@ -287,5 +328,37 @@ mod tests {
         assert_eq!(typed.config.vbass_freq, 500);
         // A checked request passes unchanged.
         assert_eq!(validate(typed.clone()).unwrap(), typed);
+    }
+
+    #[test]
+    fn typed_requests_with_numbers_that_are_none_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |change: fn(&mut ProcessingConfig)| {
+            let mut config = ProcessingConfig {
+                dir_path: Some(dir.path().to_str().unwrap().into()),
+                ..Default::default()
+            };
+            change(&mut config);
+            validate(Request {
+                config,
+                eq: EqChoices::default(),
+            })
+            .map_err(|error| error.details["field"].clone())
+        };
+        assert!(config(|_| ()).is_ok());
+        for (field, change) in [
+            (
+                "target_level",
+                (|c| c.target_level = Some(f64::NAN)) as fn(&mut ProcessingConfig),
+            ),
+            ("tilt", |c| c.tilt = f64::NEG_INFINITY),
+            ("decay", |c| {
+                c.decay = Some(DecaySpec::Uniform(f64::INFINITY))
+            }),
+            ("room_volume", |c| c.room_volume = Some(f64::NAN)),
+            ("room_tuning2_low", |c| c.room_tuning2_low = f64::NAN),
+        ] {
+            assert_eq!(config(change).unwrap_err(), field);
+        }
     }
 }
