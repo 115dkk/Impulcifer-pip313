@@ -18,7 +18,7 @@ Python 3.9 이상이 필요합니다. Windows x64, macOS(Apple Silicon), Linux x
 impulcifer_gui
 ```
 
-처음 실행할 때 같은 버전의 앱(Windows 19 MiB, macOS 17 MiB, Linux 93 MiB)을 [GitHub Releases](https://github.com/115dkk/Impulcifer-pip313/releases)에서 받아 그 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다. `impulcifer_gui --download-only`를 주면 앱을 받기만 하고 경로를 출력합니다.
+처음 실행할 때 같은 버전의 앱(Windows 34 MiB, macOS 32 MiB, Linux 115 MiB)을 [GitHub Releases](https://github.com/115dkk/Impulcifer-pip313/releases)에서 받아 그 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다. `impulcifer_gui --download-only`를 주면 앱을 받기만 하고 경로를 출력합니다.
 
 앱은 Windows x64, macOS(Apple Silicon), Linux x86_64용만 있으므로 Intel Mac과 Linux ARM에서는 `impulcifer_gui`를 쓸 수 없습니다. 그런 플랫폼에서는 CLI와 Python API를 써야 합니다.
 
