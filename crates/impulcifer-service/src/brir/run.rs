@@ -19,7 +19,8 @@ use impulcifer_dsp::{
 use impulcifer_jobs::registry::{JobContext, JobFailure};
 use impulcifer_types::{
     config::{ProcessingConfig, parse_recording_speakers},
-    ipc::{self, ErrorCode},
+    error::ServiceError,
+    ipc::ErrorCode,
     stages::StageKey,
 };
 use serde_json::{Value, json};
@@ -997,15 +998,12 @@ pub fn ensure_output(path: &Path) -> Result<(), JobFailure> {
     if path.is_file() {
         Ok(())
     } else {
-        Err(JobFailure {
-            cancelled: false,
-            error: ipc::error(
-                ErrorCode::OutputMissing,
-                "BRIR processing finished without producing hesuvi.wav.",
-                json!({"output_path":path}),
-                false,
-            )["error"]
-                .clone(),
-        })
+        Err(ServiceError::new(
+            ErrorCode::OutputMissing,
+            "BRIR processing finished without producing hesuvi.wav.",
+            json!({"output_path":path}),
+            false,
+        )
+        .into())
     }
 }

@@ -180,6 +180,31 @@ pub fn release_payload(release: &Value, current: &str, platform: &str) -> Value 
     })
 }
 
+/// A release check for a typed caller; `None` where the release says nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub update_available: bool,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub download_url: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+}
+
+impl UpdateInfo {
+    pub(crate) fn from_payload(payload: &Value) -> Self {
+        let text = |key: &str| payload[key].as_str().map(str::to_owned);
+        Self {
+            update_available: payload["update_available"] == true,
+            current_version: text("current_version").unwrap_or_default(),
+            latest_version: text("latest_version"),
+            download_url: text("download_url"),
+            release_notes: text("release_notes"),
+            release_url: text("release_url"),
+        }
+    }
+}
+
 fn fetch(options: &UpdateOptions, endpoint: &str) -> Result<Value, String> {
     let mut response = options
         .agent()

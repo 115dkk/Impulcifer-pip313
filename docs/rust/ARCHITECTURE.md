@@ -111,6 +111,7 @@ policy ──> (없음; 파일 시스템만 읽음)
 - `JobStatus`: running, cancel_requested, succeeded, failed, cancelled. 종료 상태는 뒤의 셋입니다.
 - `JobEvent { seq: u64, kind: progress | log | status, payload: Value }`. seq는 잡마다 1부터 단조 증가합니다.
 - `poll_job(job_id, after_seq)`는 `seq > after_seq`인 이벤트와 스냅샷, `next_seq`를 돌려줍니다. 보관 이벤트는 2,000개로 제한합니다(2.x `_MAX_JOB_EVENTS`).
+- `JobRegistry::subscribe()`가 돌려주는 `JobSubscription`은 어느 잡이든 바뀌면 `changed().await`를 끝냅니다. 신호에는 내용이 없고, 받는 쪽이 마지막 순번 뒤의 이벤트를 읽습니다. 읽는 동안 생긴 변화는 신호 하나로 합쳐지므로 구독자가 느려도 잡은 기다리지 않습니다. 구독하고 처음 부른 `changed()`는 바로 끝나므로, 먼저 기다리고 그다음 읽으면 구독 전의 변화도 놓치지 않습니다. 신호는 저널의 잠금을 푼 뒤에 보내고, 특정 비동기 런타임이 필요하지 않습니다. 보관 한도 때문에 이미 지워진 이벤트의 수는 `PollResult::dropped`에 있습니다(JSON 응답에는 없습니다).
 - 동시에 활성인 잡은 하나입니다(2.x와 동일). 둘째 요청은 JOB_BUSY입니다.
 - 녹음 잡은 취소 불가(`cancellable: false`)로 시작합니다. 안전한 stop/drain이 실기에서 증명되면 그때 엽니다.
 
@@ -188,11 +189,22 @@ pub trait HostAdapter: Send + Sync {
     fn open_url(&self, url: &str) -> Result<(), String>;
     fn apply_title_theme(&self, theme: &str);
 }
-pub struct ImpulciferService { /* settings, jobs, backend, host */ }
+pub struct Operations { /* settings, jobs, backend, host */ }          // Rust 타입
+pub struct ImpulciferService { /* Operations */ }                      // JSON 어댑터
 impl ImpulciferService {
-    pub fn call(&self, method: IpcMethod, args: Vec<Value>) -> Value;  // 항상 봉투
+    pub fn call(&self, method: &str, args: Vec<Value>) -> Value;       // 항상 봉투
+    pub fn operations(&self) -> &Operations;
+    pub fn into_operations(self) -> Operations;
 }
 ```
+
+`Operations`(`operations.rs`)는 두 화면이 함께 쓰는 기능이고 네이티브 화면은 이것만 부릅니다(ADR 0023).
+
+- **요청과 규칙.** 잡을 시작하는 요청은 `BrirRequest`, `RecordingOptions`, `RecoveryOptions`, `UpdateRequest`입니다. 폴더 존재, 값의 범위, 장치 접근 방식, 녹음 폴더 배치, 확인이 필요한 경고, 동시에 잡 하나라는 규칙은 부르는 쪽과 무관하게 적용됩니다. JSON 요청은 2.x와 같은 순서로 오류를 찾아야 하므로 `decode`가 따로 읽지만, 규칙마다 함수 하나를 두고 `decode`와 타입 요청의 검사가 함께 부릅니다. 새 규칙도 이렇게 추가하십시오. 요청을 조립하는 코드는 화면마다 따로 둡니다(ADR 0001).
+- **오류.** `impulcifer_types::error::ServiceError { code, message, details, retryable }` 하나이고 JSON 봉투는 `ServiceError::envelope`에서만 만듭니다. 확인이 필요한 오류에는 `confirmation`에 타입이 있는 내용이 들어 있습니다.
+- **잡 읽기.** `job_update(id, after_seq)`가 이벤트와 종류별 결과(`JobResult`)를 Rust 타입으로 돌려줍니다. 문구의 자리표시자, 시스템 정보의 `runtime`, 오류의 `details`는 자유 형식이라 `Value`로 남아 있습니다.
+- **오래 걸리는 메서드.** 문서 주석에 *May take long*이라고 표시한 메서드는 장치, 네트워크, 파일을 읽으므로 화면 스레드에서 부르면 안 됩니다. 이 메서드들은 취소, 스냅샷, 설정 읽기에 필요한 잠금을 쥐고 있지 않습니다.
+- **패닉.** `call`만 패닉을 봉투로 바꿉니다. `Operations`를 직접 부르면 오디오 백엔드나 호스트의 패닉이 그대로 전달됩니다. 잡 안의 패닉은 어느 쪽이든 그 잡의 실패로 끝납니다.
 
 Tauri 앱은 커맨드 하나만 노출합니다.
 

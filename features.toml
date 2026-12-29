@@ -123,6 +123,12 @@ tests = ["impulcifer-policy::app_scripts_opt_into_type_checking"]
 note = "every 3.x script (apps/impulcifer-app/ui, src, tests/app_smoke/driver.js) carries // @ts-check and is covered by apps/impulcifer-app/tsconfig.json; the js job of rust.yml runs tsc --checkJs with the pinned TypeScript and the node contract tests (ADR 0003)"
 
 [[feature]]
+id = "app.startup_choice"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-app::startup_choice_follows_argument_marker_setting_default", "impulcifer-app::startup_returns_to_tauri_after_a_native_start_without_a_frame"]
+
+[[feature]]
 id = "app.no_console_window"
 kind = "app"
 status = "implemented"
@@ -224,7 +230,22 @@ tests = ["impulcifer-service::ipc_set_skin_shape"]
 id = "ipc.set_frontend"
 kind = "ipc"
 status = "implemented"
-tests = ["impulcifer-service::ipc_set_frontend_shape"]
+tests = ["impulcifer-service::ipc_set_frontend_shape", "impulcifer-service::native_frontend_survives_a_settings_round_trip", "impulcifer-service::saved_frontend_reads_the_raw_text_without_writing"]
+note = "webview, ctk (kept for 2.x settings) and native (ADR 0023)"
+
+[[feature]]
+id = "service.typed_operations"
+kind = "service"
+status = "implemented"
+tests = ["impulcifer-service::typed_and_json_requests_reach_the_pipeline_as_the_same_config", "impulcifer-service::typed_and_json_brir_requests_do_the_same_work", "impulcifer-service::typed_brir_requests_pass_the_request_rules", "impulcifer-service::typed_recording_requests_pass_the_request_rules", "impulcifer-service::typed_recording_ends_in_a_typed_result", "impulcifer-service::typed_update_is_staged_and_applied", "impulcifer-service::typed_reads_agree_with_the_json_surface", "impulcifer-service::quick_operations_answer_while_a_device_list_hangs"]
+note = "ADR 0023: Operations starts and reads jobs with Rust types; the JSON surface decodes its request and calls the same functions, so every request rule holds for both"
+
+[[feature]]
+id = "jobs.change_signal"
+kind = "service"
+status = "implemented"
+tests = ["impulcifer-jobs::slow_subscriber_neither_slows_a_job_of_10000_events_nor_misses_its_end", "impulcifer-jobs::every_subscriber_learns_of_start_cancel_and_end", "impulcifer-jobs::subscriber_dropped_or_panicking_mid_job_is_harmless", "impulcifer-jobs::dropped_subscription_is_removed_from_the_registry"]
+note = "ADR 0023: a subscriber awaits one coalesced signal and reads the journal after its last sequence number; no runtime, no per-event channel"
 
 [[feature]]
 id = "ipc.get_system_info"

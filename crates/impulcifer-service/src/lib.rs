@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! The frozen pywebview IPC surface. Host functions are injected; panics are
-//! caught at the outer call boundary, including host and backend panics.
+//! What the app can do ([`operations::Operations`]) and the frozen pywebview
+//! IPC surface on top of it ([`ImpulciferService`]). Host functions are
+//! injected; panics are caught at the outer call boundary of the latter,
+//! including host and backend panics.
 
 mod args;
 pub mod brir;
 mod browse;
+mod job_view;
+pub mod operations;
 mod paths;
 pub mod recording;
 pub mod recovery;
@@ -15,18 +19,15 @@ pub mod update;
 
 use args::Args;
 use impulcifer_jobs::registry::{JobRegistry, panic_message};
-use impulcifer_types::audio::{AudioBackend, ShareMode};
-use impulcifer_types::config::ProcessingConfig;
-use impulcifer_types::constants::{
-    SPEAKER_NAMES, SWEEP_TRACK_LAYOUTS, hdmi_track_order, sweep_layout_speakers, sweep_track_order,
-};
-use impulcifer_types::guided::{GUIDED_SETUPS, guided_plan};
-use impulcifer_types::ipc::{self, ErrorCode, IpcMethod};
+use impulcifer_types::audio::AudioBackend;
+use impulcifer_types::constants::SPEAKER_NAMES;
+use impulcifer_types::ipc::{ErrorCode, IpcMethod};
 use impulcifer_types::job::JobSnapshot;
+use operations::{Frontend, Operations, ServiceError, Skin, TestSignalCheck, Theme};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A place the folder browser of `list_directory` can start from. Android's
 /// shared storage volumes are the only ones a shell reports so far (ADR 0020).
@@ -99,16 +100,10 @@ impl HostAdapter for NoopHost {
     fn apply_title_theme(&self, _theme: &str) {}
 }
 
+/// The JSON adapter of [`Operations`]: it decodes positional arguments in the
+/// 2.x order of errors and shapes the answers.
 pub struct ImpulciferService {
-    host: Arc<dyn HostAdapter>,
-    update_options: update::UpdateOptions,
-    updates: Arc<update::UpdateState>,
-    settings: Mutex<settings::Settings>,
-    backend: Arc<dyn AudioBackend>,
-    jobs: JobRegistry,
-    data_dir: PathBuf,
-    /// Which folder this run records into, per requested folder.
-    recording_sessions: Mutex<recording::session::Sessions>,
+    operations: Operations,
 }
 
 impl ImpulciferService {
@@ -132,44 +127,41 @@ impl ImpulciferService {
         data_dir: PathBuf,
     ) -> Self {
         Self {
-            host: Arc::from(host),
-            update_options: update::UpdateOptions::default(),
-            updates: Arc::new(update::UpdateState::default()),
-            settings: Mutex::new(settings::Settings::new(settings_path)),
-            backend: Arc::from(backend),
-            jobs,
-            data_dir: plain_path(&data_dir),
-            recording_sessions: Mutex::default(),
+            operations: Operations::new(
+                Arc::from(host),
+                settings_path,
+                Arc::from(backend),
+                jobs,
+                plain_path(&data_dir),
+            ),
         }
+    }
+
+    /// The same service for a caller in Rust.
+    pub fn operations(&self) -> &Operations {
+        &self.operations
+    }
+
+    /// For a screen that never uses the JSON surface.
+    pub fn into_operations(self) -> Operations {
+        self.operations
     }
 
     /// Configure update endpoints and install probes before sharing the service.
     /// Offline tests must supply local endpoints, never the production defaults.
     pub fn with_update_options(mut self, options: update::UpdateOptions) -> Self {
-        self.update_options = options;
+        self.operations.update_options = options;
         self
     }
 
     pub fn call(&self, method: &str, args: Vec<Value>) -> Value {
         catch_unwind(AssertUnwindSafe(|| self.dispatch(method, Args(args))))
-            .unwrap_or_else(|panic| internal(panic_message(&*panic)))
-    }
-
-    fn settings(&self) -> MutexGuard<'_, settings::Settings> {
-        self.settings
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn recording_sessions(&self) -> MutexGuard<'_, recording::session::Sessions> {
-        self.recording_sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|panic| ServiceError::internal(panic_message(&*panic)).envelope())
     }
 
     fn dispatch(&self, name: &str, args: Args) -> Value {
         let Some(method) = IpcMethod::from_wire_name(name) else {
-            return args::invalid(format!("unknown method: {name}"));
+            return args::invalid(format!("unknown method: {name}")).envelope();
         };
         self.execute(method, args)
             .map(|data| {
@@ -178,256 +170,85 @@ impl ImpulciferService {
                     ("data".to_owned(), data),
                 ]))
             })
-            .unwrap_or_else(|error| error)
+            .unwrap_or_else(|error| error.envelope())
     }
 
-    fn execute(&self, method: IpcMethod, args: Args) -> Result<Value, Value> {
+    fn execute(&self, method: IpcMethod, args: Args) -> Result<Value, ServiceError> {
+        let operations = &self.operations;
         match method {
             IpcMethod::Bootstrap => {
                 args.count(0, 0)?;
-                let mut share_modes = vec!["auto"];
-                let selectable = self.backend.selectable_share_modes();
-                if selectable.contains(&ShareMode::Exclusive) {
-                    share_modes.push("exclusive");
-                }
-                if selectable.contains(&ShareMode::SharedAutoConvert) {
-                    share_modes.push("shared");
-                }
-                let mut defaults = serde_json::to_value(ProcessingConfig::default())
-                    .map_err(|error| internal(error.to_string()))?;
-                defaults
-                    .as_object_mut()
-                    .expect("config is an object")
-                    .remove("dir_path");
-                let guided = GUIDED_SETUPS
-                    .iter()
-                    .map(|setup| {
-                        let plans = setup
-                            .targets
-                            .iter()
-                            .map(|target| {
-                                (
-                                    (*target).to_owned(),
-                                    json!(guided_plan(setup.id, target).expect("guided target")),
-                                )
-                            })
-                            .collect::<serde_json::Map<_, _>>();
-                        (
-                            setup.id.to_owned(),
-                            json!({"outputs":setup.outputs,"plans":plans}),
-                        )
-                    })
-                    .collect::<serde_json::Map<_, _>>();
-                Ok(json!({
-                    "version": env!("CARGO_PKG_VERSION"), "platform": platform(),
-                    "install_kind": self.update_options.install_kind.as_str(),
-                    "brir_defaults": defaults,
-                    "sweep": {"layouts": SWEEP_TRACK_LAYOUTS, "default_fs": paths::DEFAULT_SWEEP_FS,
-                        "default_duration": paths::DEFAULT_SWEEP_DURATION, "speaker_names": SPEAKER_NAMES.as_slice(),
-                        "guided": guided,
-                        "hdmi_orders": SWEEP_TRACK_LAYOUTS.iter()
-                            .filter_map(|layout| hdmi_track_order(layout).map(|order| (layout.to_string(), json!(order))))
-                            .collect::<serde_json::Map<_, _>>(),
-                        "track_orders": SWEEP_TRACK_LAYOUTS.iter()
-                            .filter_map(|layout| sweep_track_order(layout).map(|order| (layout.to_string(), json!(order))))
-                            .collect::<serde_json::Map<_, _>>(),
-                        "layout_speakers": SWEEP_TRACK_LAYOUTS.iter()
-                            .map(|layout| (layout.to_string(), json!(sweep_layout_speakers(layout))))
-                            .collect::<serde_json::Map<_, _>>(),
-                        "immersive": impulcifer_types::layouts::IMMERSIVE_LAYOUTS.iter().map(|layout| json!({
-                            "id": layout.id, "name": layout.name, "file_name": layout.file_name,
-                            "channels": layout.channels.iter().map(|channel| json!({
-                                "label": channel.label, "slot": channel.slot
-                            })).collect::<Vec<_>>()
-                        })).collect::<Vec<_>>()},
-                    "capabilities": {"recording":self.backend.can_record(),"brir":true,"output_recovery":true,
-                        "recording_cancel":self.backend.can_record(),"brir_cancel":true,"output_recovery_cancel":false,
-                        "share_modes":share_modes},
-                    "active_job": self.jobs.active().as_ref().map(snapshot),
-                    "ui": self.settings().payload(),
-                    "webview_backend": match platform() { "windows" => "edgechromium", "darwin" => "cocoa", "android" => "android", _ => "gtk" },
-                }))
+                bootstrap_json(operations)
             }
             IpcMethod::GetUiSettings => {
                 args.count(0, 0)?;
-                Ok(self.settings().payload())
+                Ok(operations.settings().payload())
             }
-            IpcMethod::SetLanguage
-            | IpcMethod::SetTheme
-            | IpcMethod::SetSkin
-            | IpcMethod::SetFrontend => {
+            IpcMethod::SetLanguage => {
                 args.count(1, 1)?;
-                let (key, choices, message) = match method {
-                    IpcMethod::SetLanguage => (
-                        "language",
-                        settings::LANGUAGES
-                            .iter()
-                            .map(|(code, _)| *code)
-                            .collect::<Vec<_>>(),
-                        "Unsupported language code.",
-                    ),
-                    IpcMethod::SetTheme => (
-                        "theme",
-                        vec!["dark", "light", "system"],
-                        "Theme must be one of: dark, light, system.",
-                    ),
-                    IpcMethod::SetSkin => (
-                        "skin",
-                        vec!["stable", "studio"],
-                        "Skin must be one of: stable, studio.",
-                    ),
-                    _ => (
-                        "frontend",
-                        vec!["webview", "ctk"],
-                        "Frontend must be one of: webview, ctk.",
-                    ),
-                };
-                let value = args.string(0, key, None)?;
-                if !choices.contains(&value.as_str()) {
-                    return Err(ipc::error(
-                        ErrorCode::InvalidRequest,
-                        message,
-                        json!({key: value}),
-                        false,
-                    ));
-                }
-                self.settings().set(key, &value);
-                if method == IpcMethod::SetTheme {
-                    self.host.apply_title_theme(&value);
-                }
-                if method == IpcMethod::SetLanguage {
-                    Ok(self.settings().payload())
-                } else {
-                    Ok(json!({key: value}))
-                }
+                operations.set_language(&args.string(0, "language", None)?)?;
+                Ok(operations.settings().payload())
+            }
+            IpcMethod::SetTheme => {
+                args.count(1, 1)?;
+                let theme = choice(&args, "theme", "Theme", Theme::ALL, Theme::as_str)?;
+                operations.set_theme(theme);
+                Ok(json!({"theme":theme.as_str()}))
+            }
+            IpcMethod::SetSkin => {
+                args.count(1, 1)?;
+                let skin = choice(&args, "skin", "Skin", Skin::ALL, Skin::as_str)?;
+                operations.set_skin(skin);
+                Ok(json!({"skin":skin.as_str()}))
+            }
+            IpcMethod::SetFrontend => {
+                args.count(1, 1)?;
+                let frontend = choice(
+                    &args,
+                    "frontend",
+                    "Frontend",
+                    Frontend::ALL,
+                    Frontend::as_str,
+                )?;
+                operations.set_frontend(frontend);
+                Ok(json!({"frontend":frontend.as_str()}))
             }
             IpcMethod::GetSystemInfo => {
                 args.count(0, 0)?;
-                let cpus = std::thread::available_parallelism().map(usize::from).ok();
-                let mut runtime = serde_json::Map::from_iter([
-                    ("language".into(), json!("Rust")),
-                    ("toolchain".into(), json!(env!("IMPULCIFER_RUSTC_VERSION"))),
-                    ("audio_backend".into(), json!(self.backend.name())),
-                ]);
-                runtime.extend(self.host.shell_info());
-                let settings_path = path_text(self.settings().path());
-                let platform_info = self.host.platform_info();
-                let platform_text = |key: &str| {
-                    platform_info
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .filter(|text| !text.is_empty())
-                };
-                let os = platform_text("os")
-                    .map(str::to_owned)
-                    .unwrap_or_else(os_description);
-                let mut info = json!({
-                    "version":env!("CARGO_PKG_VERSION"),
-                    "install_kind":self.update_options.install_kind.as_str(),
-                    "os":os,
-                    "cpu_count":cpus,
-                    "runtime":runtime,
-                    "paths":{"data_dir":path_text(&self.data_dir),"settings_path":settings_path},
-                    "update_channel":if update::check::is_prerelease(env!("CARGO_PKG_VERSION")) { "prerelease" } else { "stable" },
+                let info = operations.system_info();
+                let mut value = json!({
+                    "version":info.version,
+                    "install_kind":info.install_kind.as_str(),
+                    "os":info.os,
+                    "cpu_count":info.cpu_count,
+                    "runtime":info.runtime,
+                    "paths":{"data_dir":info.data_dir,"settings_path":info.settings_path},
+                    "update_channel":info.update_channel,
                 });
-                if let Some(device) = platform_text("device") {
-                    info["device"] = json!(device);
+                if let Some(device) = info.device {
+                    value["device"] = json!(device);
                 }
-                Ok(info)
+                Ok(value)
             }
             IpcMethod::ListAudioDevices => {
                 args.count(0, 1)?;
                 let filter = args.optional_string(0, "host_api")?;
-                recording::devices::list_audio_devices(&*self.backend, filter.as_deref())
+                Ok(json!(operations.list_audio_devices(filter.as_deref())?))
             }
             IpcMethod::StartRecording => {
                 args.count(1, 1)?;
-                let confirm_warnings = args
+                let confirmed = args
                     .get(0)
                     .get("confirm_warnings")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let request = recording::request::validate(args.get(0))?;
-                if !confirm_warnings
-                    && let Some(warning) =
-                        recording::devices::output_warning(&*self.backend, &request)
-                {
-                    let shortage = warning.shortage;
-                    return Err(ipc::error(
-                        ErrorCode::ConfirmationRequired,
-                        shortage.message(&warning.device),
-                        json!({
-                            "warning":"output_channels_short",
-                            "device":warning.device,
-                            "available":shortage.available,
-                            "required":shortage.required,
-                            "first":shortage.first,
-                            "last":shortage.last,
-                            "missing":shortage.missing_text(),
-                            "layout":warning.layout,
-                        }),
-                        false,
-                    ));
-                }
-                if let Some(mode) = request.share.fixed_mode()
-                    && !self.backend.selectable_share_modes().contains(&mode)
-                {
-                    return Err(ipc::error(
-                        ErrorCode::InvalidRequest,
-                        "This audio backend cannot fix the device access mode; use auto.",
-                        json!({"kind":"share_mode_unavailable","share_mode":request.share.as_str(),"backend":self.backend.name()}),
-                        false,
-                    ));
-                }
-                let mut request = request;
-                let name = std::path::Path::new(&request.record_path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let placement = self.recording_sessions().place(
-                    request.mode,
-                    request.append,
-                    &request.record_dir,
-                    &name,
-                );
-                request.record_path = placement.record_path.clone();
-                let new_folder = placement.new_folder.clone();
-                let backend = Arc::clone(&self.backend);
-                let job = self
-                    .jobs
-                    .start(
-                        impulcifer_types::job::JobKind::Recording,
-                        true,
-                        move |ctx| {
-                            if let Some(folder) = new_folder {
-                                ctx.log(json!({
-                                    "level":"info",
-                                    "key":"recording_session_folder",
-                                    "folder":folder,
-                                    "message":format!("This folder already holds an earlier recording, so until the app is closed recordings go into its subfolder {folder}. Choose that subfolder when processing this set."),
-                                }));
-                            }
-                            recording::run::run_recording(&request, &*backend, ctx)
-                        },
-                    )
-                    .map_err(|code| {
-                        ipc::error(
-                            code,
-                            "Another job is already running.",
-                            json!({"job":self.jobs.active().as_ref().map(snapshot)}),
-                            code == ErrorCode::JobBusy,
-                        )
-                    })?;
-                self.recording_sessions().commit(placement);
-                Ok(json!({"job":snapshot(&job)}))
+                let request = recording::request::decode(args.get(0))?;
+                started(operations.launch_recording(request, confirmed)?)
             }
             IpcMethod::PollJob => {
                 args.count(1, 2)?;
                 let id = args.job_id()?;
-                let poll = self
-                    .jobs
-                    .poll(&id, args.after_seq()?)
-                    .map_err(|code| self.job_error(code, &id))?;
+                let poll = operations.poll(&id, args.after_seq()?)?;
                 let events = poll
                     .events
                     .into_iter()
@@ -448,157 +269,82 @@ impl ImpulciferService {
             }
             IpcMethod::CancelJob => {
                 args.count(1, 1)?;
-                let id = args.job_id()?;
-                let job = self
-                    .jobs
-                    .cancel(&id)
-                    .map_err(|code| self.job_error(code, &id))?;
-                Ok(json!({"job":snapshot(&job)}))
+                started(operations.cancel(&args.job_id()?)?)
             }
             IpcMethod::StartBrir => {
                 args.count(1, 1)?;
-                let request = brir::validation::validate(args.get(0))?;
-                let mut ui = self.settings().payload();
-                let strings = ui.as_object_mut().and_then(|ui| ui.remove("strings"));
-                let catalog = brir::Catalog::from_strings(match strings {
-                    Some(Value::Object(strings)) => strings,
-                    _ => serde_json::Map::new(),
-                });
-                let data = self.data_dir.clone();
-                let job = self
-                    .jobs
-                    .start(impulcifer_types::job::JobKind::Brir, true, move |ctx| {
-                        ctx.check_cancelled()?;
-                        let run = brir::run::run_with_choices(
-                            &request.config,
-                            &request.eq,
-                            &catalog,
-                            ctx,
-                            &data,
-                        )?;
-                        Ok(json!({"output_path":run.output_path,"alignment":run.alignment,"low_end":run.low_end,"headphones":run.headphones}))
-                    })
-                    .map_err(|code| {
-                        ipc::error(
-                            code,
-                            "Another job is already running.",
-                            json!({"job":self.jobs.active().as_ref().map(snapshot)}),
-                            code == ErrorCode::JobBusy,
-                        )
-                    })?;
-                Ok(json!({"job":snapshot(&job)}))
+                started(operations.launch_brir(brir::validation::decode(args.get(0))?)?)
             }
             IpcMethod::InspectRoomMeasurements => {
                 args.count(1, 1)?;
-                brir::measurement_file::inspect(args.get(0))
+                Ok(brir::measurement_file::inspect_request(args.get(0))?.json())
             }
             IpcMethod::InspectBrirRecording => {
                 args.count(1, 1)?;
-                brir::recording_inspect::inspect(args.get(0), &self.data_dir)
+                let request = brir::recording_inspect::decode(args.get(0))?;
+                Ok(json!(operations.inspect_brir_recording(&request)?))
             }
             IpcMethod::InspectEq => {
                 args.count(1, 1)?;
-                brir::eq_select::inspect(args.get(0))
+                Ok(json!(brir::eq_select::inspect_request(args.get(0))?))
             }
             IpcMethod::PlanOutputRecovery => {
                 args.count(1, 1)?;
-                let (directory, options) = recovery::validate_request(args.get(0))?;
-                let plan =
-                    recovery::plan_brir_outputs(&directory, &options).map_err(recovery_error)?;
-                serde_json::to_value(plan).map_err(|error| internal(error.to_string()))
+                let (directory, options) = recovery::decode_request(args.get(0))?;
+                serde_json::to_value(recovery::plan_brir_outputs(&directory, &options)?)
+                    .map_err(|error| internal(error.to_string()))
             }
             IpcMethod::StartOutputRecovery => {
                 args.count(1, 1)?;
-                let (directory, options) = recovery::validate_request(args.get(0))?;
-                let job = self
-                    .jobs
-                    .start(
-                        impulcifer_types::job::JobKind::OutputRecovery,
-                        false,
-                        move |_ctx| {
-                            let result = recovery::recover_brir_outputs(&directory, &options)
-                                .map_err(recovery::RecoveryError::failure)?;
-                            serde_json::to_value(result).map_err(|error| {
-                                impulcifer_jobs::registry::JobFailure {
-                                    error: internal(error.to_string())["error"].clone(),
-                                    cancelled: false,
-                                }
-                            })
-                        },
-                    )
-                    .map_err(|code| {
-                        ipc::error(
-                            code,
-                            "Another job is already running.",
-                            json!({"job":self.jobs.active().as_ref().map(snapshot)}),
-                            code == ErrorCode::JobBusy,
-                        )
-                    })?;
-                Ok(json!({"job":snapshot(&job)}))
+                let (directory, options) = recovery::decode_request(args.get(0))?;
+                started(operations.launch_output_recovery(directory, options)?)
             }
             IpcMethod::DetectSweep | IpcMethod::GenerateSweepSet => {
-                args.count(
-                    1,
-                    if method == IpcMethod::DetectSweep {
-                        2
-                    } else {
-                        1
-                    },
-                )?;
-                let raw = paths::text(&args, 0, "dir_path")?;
-                let path = std::path::Path::new(raw.as_deref().unwrap_or(""));
-                if !path.is_dir() {
-                    return Err(ipc::error(
-                        ErrorCode::FileNotFound,
-                        "Measurement directory does not exist.",
-                        json!({"path":args.get(0)}),
-                        false,
-                    ));
+                let detect = method == IpcMethod::DetectSweep;
+                args.count(1, if detect { 2 } else { 1 })?;
+                let raw = paths::text(&args, 0, "dir_path")?.unwrap_or_default();
+                let dir = brir::validation::measurement_dir(&raw).map_err(|mut error| {
+                    error.details = json!({"path":args.get(0)});
+                    error
+                })?;
+                let dir = Path::new(dir);
+                if !detect {
+                    let files = brir::estimator::generate_sweep_set(dir)?;
+                    return Ok(json!({"files":files,"play_path":files.first()}));
                 }
-                if method == IpcMethod::GenerateSweepSet {
-                    brir::estimator::generate_sweep_set(path).map_err(|e| e.envelope())
-                } else {
-                    let detection = brir::sweep_grid::detect_sweep_parameters(path)
-                        .map_err(|e| e.envelope())?;
-                    let sidecar = path.join("test.wav").is_file();
-                    let mut payload = detection.map_or_else(
-                        || json!({"found":false,"sidecar":sidecar}),
-                        |d| d.payload(sidecar),
-                    );
-                    // The optional second argument asks whether a test signal
-                    // file fits the recordings the job would read.
-                    if let Some(check) = test_signal_check_request(args.get(1))? {
-                        payload["test_signal"] = brir::sweep_grid::test_signal_check(
-                            path,
-                            std::path::Path::new(&check.test_signal),
-                            check.speakers,
-                            check.headphone_file.as_deref(),
-                            check.headphone_files.as_deref(),
-                        )
-                        .map_err(|e| e.envelope())?;
-                    }
-                    Ok(payload)
+                let found = Operations::detect_in(dir)?;
+                let mut payload = found.detection.map_or_else(
+                    || json!({"found":false,"sidecar":found.sidecar}),
+                    |d| d.payload(found.sidecar),
+                );
+                // The optional second argument asks whether a test signal
+                // file fits the recordings the job would read.
+                if let Some(check) = test_signal_check_request(args.get(1))? {
+                    payload["test_signal"] = json!(Operations::check_in(dir, &check)?);
                 }
+                Ok(payload)
             }
-            IpcMethod::ResolveRecordingPaths => paths::resolve(&args, &self.recording_sessions()),
+            IpcMethod::ResolveRecordingPaths => {
+                paths::resolve(&args, &operations.recording_sessions())
+            }
             IpcMethod::OpenPath => {
                 args.count(0, 1)?;
                 let raw = match args.optional_string(0, "path")? {
-                    None => json!(self.data_dir.to_string_lossy()),
+                    None => json!(operations.data_dir.to_string_lossy()),
                     Some(path) => json!(path),
                 };
                 let target = raw.as_str().map(str::trim).filter(|s| !s.is_empty());
                 let target = target
                     .filter(|path| std::path::Path::new(path).is_dir())
                     .ok_or_else(|| {
-                        ipc::error(
+                        ServiceError::new(
                             ErrorCode::FileNotFound,
                             "Folder does not exist.",
                             json!({"path":raw}),
                             false,
                         )
                     })?;
-                self.host.open_path(target).map_err(internal)?;
+                operations.host.open_path(target).map_err(internal)?;
                 Ok(json!({"path":target}))
             }
             IpcMethod::OpenUrl => {
@@ -611,7 +357,7 @@ impl ImpulciferService {
                     "license" => "https://github.com/115dkk/Impulcifer-pip313/blob/master/LICENSE",
                     _ => return Err(args::invalid("Unknown project link.")),
                 };
-                self.host.open_url(url).map_err(internal)?;
+                operations.host.open_url(url).map_err(internal)?;
                 Ok(json!({"url":url}))
             }
             IpcMethod::SelectFile => {
@@ -624,19 +370,19 @@ impl ImpulciferService {
                 } else {
                     "audio"
                 };
-                Ok(json!({"path":self.host.select_file(kind)}))
+                Ok(json!({"path":operations.host.select_file(kind)}))
             }
             IpcMethod::SelectDirectory => {
                 args.count(0, 0)?;
-                Ok(json!({"path":self.host.select_directory()}))
+                Ok(json!({"path":operations.host.select_directory()}))
             }
             IpcMethod::ListDirectory => {
                 args.count(0, 1)?;
-                browse::list(args.get(0), &self.host.storage_roots())
+                browse::list(args.get(0), &operations.host.storage_roots())
             }
             IpcMethod::GetStorageAccess => {
                 args.count(0, 0)?;
-                Ok(json!({"state":match self.host.storage_access() {
+                Ok(json!({"state":match operations.host.storage_access() {
                     None => "not_required",
                     Some(true) => "granted",
                     Some(false) => "denied",
@@ -644,64 +390,111 @@ impl ImpulciferService {
             }
             IpcMethod::RequestStorageAccess => {
                 args.count(0, 0)?;
-                Ok(json!({"opened":self.host.request_storage_access().map_err(internal)?}))
+                Ok(json!({"opened":operations.host.request_storage_access().map_err(internal)?}))
             }
             IpcMethod::CheckForUpdates => {
                 args.count(0, 0)?;
-                update::check::check(&self.update_options).map_err(|message| {
-                    ipc::error(ErrorCode::UpdateCheckFailed, message, json!({}), true)
-                })
+                operations.release_payload()
             }
             IpcMethod::StartUpdate => {
                 args.count(1, 1)?;
-                let request = update::validate(args.get(0))?;
-                let host = Arc::clone(&self.host);
-                let options = self.update_options.clone();
-                let updates = Arc::clone(&self.updates);
-                let job = self
-                    .jobs
-                    .start(impulcifer_types::job::JobKind::Update, false, move |ctx| {
-                        updates.run(request, &options, host, ctx)
-                    })
-                    .map_err(|code| {
-                        ipc::error(
-                            code,
-                            "Another job is already running.",
-                            json!({"job":self.jobs.active().as_ref().map(snapshot)}),
-                            code == ErrorCode::JobBusy,
-                        )
-                    })?;
-                Ok(json!({"job":snapshot(&job)}))
+                started(operations.launch_update(update::decode(args.get(0))?)?)
             }
             IpcMethod::ApplyPendingUpdate => {
                 args.count(0, 0)?;
-                self.updates.apply()
+                operations.apply_pending_update()?;
+                Ok(json!({"restarting":true}))
             }
         }
     }
-
-    fn job_error(&self, code: ErrorCode, id: &str) -> Value {
-        let message = if code == ErrorCode::JobNotCancellable {
-            let kind = self.jobs.poll(id, 0).ok().map(|poll| json!(poll.job.kind));
-            format!(
-                "{} jobs cannot be cancelled safely.",
-                kind.as_ref().and_then(Value::as_str).unwrap_or("recording")
-            )
-        } else {
-            "Job not found.".into()
-        };
-        ipc::error(code, message, json!({"job_id":id}), false)
-    }
 }
 
+fn bootstrap_json(operations: &Operations) -> Result<Value, ServiceError> {
+    let boot = operations.bootstrap();
+    let mut defaults =
+        serde_json::to_value(&boot.brir_defaults).map_err(|error| internal(error.to_string()))?;
+    defaults
+        .as_object_mut()
+        .expect("config is an object")
+        .remove("dir_path");
+    let layouts = &boot.sweep_layouts;
+    let orders = |order: fn(&operations::SweepLayout) -> &Option<Vec<&'static str>>| {
+        layouts
+            .iter()
+            .filter_map(|layout| Some((layout.id.to_owned(), json!(order(layout).as_ref()?))))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let guided = boot
+        .guided
+        .iter()
+        .map(|setup| {
+            let plans = setup
+                .plans
+                .iter()
+                .map(|(target, takes)| ((*target).to_owned(), json!(takes)))
+                .collect::<serde_json::Map<_, _>>();
+            (
+                setup.id.to_owned(),
+                json!({"outputs":setup.outputs,"plans":plans}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let can = &boot.capabilities;
+    Ok(json!({
+        "version": boot.version, "platform": boot.platform,
+        "install_kind": boot.install_kind.as_str(),
+        "brir_defaults": defaults,
+        "sweep": {"layouts": layouts.iter().map(|layout| layout.id).collect::<Vec<_>>(),
+            "default_fs": boot.sweep_defaults.fs,
+            "default_duration": boot.sweep_defaults.duration, "speaker_names": SPEAKER_NAMES.as_slice(),
+            "guided": guided,
+            "hdmi_orders": orders(|layout| &layout.hdmi_order),
+            "track_orders": orders(|layout| &layout.track_order),
+            "layout_speakers": layouts.iter()
+                .map(|layout| (layout.id.to_owned(), json!(layout.speakers)))
+                .collect::<serde_json::Map<_, _>>(),
+            "immersive": boot.immersive_layouts.iter().map(|layout| json!({
+                "id": layout.id, "name": layout.name, "file_name": layout.file_name,
+                "channels": layout.channels.iter().map(|channel| json!({
+                    "label": channel.label, "slot": channel.slot
+                })).collect::<Vec<_>>()
+            })).collect::<Vec<_>>()},
+        "capabilities": {"recording":can.recording,"brir":can.brir,"output_recovery":can.output_recovery,
+            "recording_cancel":can.recording_cancel,"brir_cancel":can.brir_cancel,"output_recovery_cancel":can.output_recovery_cancel,
+            "share_modes":can.share_modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>()},
+        "active_job": operations.jobs.active().as_ref().map(snapshot),
+        "ui": operations.settings().payload(),
+        "webview_backend": match boot.platform { "windows" => "edgechromium", "darwin" => "cocoa", "android" => "android", _ => "gtk" },
+    }))
+}
+
+/// The first argument as one of a setting's saved names.
+fn choice<T: Copy>(
+    args: &Args,
+    key: &str,
+    title: &str,
+    all: &[T],
+    name: fn(T) -> &'static str,
+) -> Result<T, ServiceError> {
+    let value = args.string(0, key, None)?;
+    all.iter()
+        .copied()
+        .find(|choice| name(*choice) == value)
+        .ok_or_else(|| {
+            let names: Vec<_> = all.iter().map(|choice| name(*choice)).collect();
+            let message = format!("{title} must be one of: {}.", names.join(", "));
+            operations::unsupported(key, &value, message)
+        })
+}
+
+fn started(job: JobSnapshot) -> Result<Value, ServiceError> {
+    Ok(json!({"job":snapshot(&job)}))
+}
 fn snapshot(job: &JobSnapshot) -> Value {
     json!({"job_id":job.job_id,"kind":job.kind,"status":job.status,"cancellable":job.cancellable,"result":job.result,"error":job.error})
 }
-fn internal(message: impl Into<String>) -> Value {
-    ipc::error(ErrorCode::InternalError, message, json!({}), false)
-}
-fn recovery_error(error: recovery::RecoveryError) -> Value {
-    json!({"ok":false,"error":{"code":error.code,"message":error.message,"details":error.details,"retryable":false}})
+fn internal(message: impl Into<String>) -> ServiceError {
+    ServiceError::internal(message)
 }
 fn path_text(path: &std::path::Path) -> String {
     plain_path(path).to_string_lossy().into_owned()
@@ -831,17 +624,7 @@ fn os_platform_name() -> &'static str {
 }
 
 /// The second `detect_sweep` argument: `{test_signal, speakers?, headphone_file?, headphone_files?}`.
-struct TestSignalCheck {
-    test_signal: String,
-    /// Whether the job reads the folder's speaker recordings (not when the
-    /// BRIR measurement comes from a REW or Dirac Live file).
-    speakers: bool,
-    /// The headphone compensation request, empty for the folder's own
-    /// recording; None when the job reads no headphone recording.
-    headphone_file: Option<String>,
-    headphone_files: Option<Vec<String>>,
-}
-fn test_signal_check_request(value: &Value) -> Result<Option<TestSignalCheck>, Value> {
+fn test_signal_check_request(value: &Value) -> Result<Option<TestSignalCheck>, ServiceError> {
     let fields = match value {
         Value::Null => return Ok(None),
         Value::Object(fields) => fields,
@@ -852,9 +635,8 @@ fn test_signal_check_request(value: &Value) -> Result<Option<TestSignalCheck>, V
         Some(Value::String(text)) => Ok(Some(text.trim().to_owned())),
         Some(_) => Err(args::invalid(format!("{name} must be a string."))),
     };
-    let test_signal = text("test_signal")?
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| args::invalid("test_signal is required."))?;
+    let test_signal =
+        operations::test_signal_path(&text("test_signal")?.unwrap_or_default())?.to_owned();
     let speakers = match fields.get("speakers") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(speakers)) => *speakers,

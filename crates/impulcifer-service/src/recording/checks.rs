@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, f64::consts::PI};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct DirectSound {
     pub fs: u32,
     pub left: Vec<f64>,
     pub right: Vec<f64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ReferenceMeasurement {
     pub speaker: String,
     pub itd_us: Option<f64>,
@@ -28,7 +28,7 @@ pub struct ReferenceMeasurement {
     pub direct: Option<DirectSound>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Measurement {
     pub speaker: String,
     pub peak_db: f64,

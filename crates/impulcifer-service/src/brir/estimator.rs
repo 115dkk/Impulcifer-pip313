@@ -5,7 +5,7 @@ use super::{
 };
 use impulcifer_dsp::estimator::SweepEstimator;
 use impulcifer_io::{ffmpeg, read_wav, sweep_files::sweep_file_name, write_wav};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SIGNAL: &str = "sweep-6.15s-48000Hz-32bit-2.93Hz-24000Hz.wav";
@@ -161,7 +161,8 @@ impl Drop for DecodeTemp {
     }
 }
 
-pub fn generate_sweep_set(dir: &Path) -> Result<Value, BrirError> {
+/// Writes the playback files and `test.wav`; returns the former, in order.
+pub fn generate_sweep_set(dir: &Path) -> Result<Vec<PathBuf>, BrirError> {
     if !dir.is_dir() {
         return Err(BrirError::Missing(dir.display().to_string()));
     }
@@ -198,5 +199,5 @@ pub fn generate_sweep_set(dir: &Path) -> Result<Value, BrirError> {
         std::slice::from_ref(&estimator.test_signal),
         32,
     )?;
-    Ok(json!({"files":files,"play_path":files.first()}))
+    Ok(files)
 }

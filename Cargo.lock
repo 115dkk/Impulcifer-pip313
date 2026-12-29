@@ -4791,6 +4791,7 @@ dependencies = [
  "dark-light",
  "impulcifer-audio-io",
  "impulcifer-jobs",
+ "impulcifer-native",
  "impulcifer-service",
  "impulcifer-types",
  "serde",
