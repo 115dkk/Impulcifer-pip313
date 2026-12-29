@@ -1,36 +1,36 @@
-//! The window: which page and which skin are on it, the strip of the running job,
-//! and what changes the look and the language of all of it.
+//! The window: which page and which skin are on it, the dialog of the job, and
+//! what changes the look and the language of all of it.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{Disableable as _, TitleBar, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{TitleBar, WindowExt as _, v_flex};
 use gpui_kit::*;
 
 use crate::confirm::{self, Question};
 use crate::desk::{
-    Bootstrap, Desk, JobKind, JobStatus, LANGUAGES, Language, Latest, Preferences, Skin,
-    ThemeChoice,
+    Bootstrap, Desk, JobKind, LANGUAGES, Language, Latest, Preferences, Skin, ThemeChoice,
 };
 use crate::jobs::{self, JobNews, Jobs};
 use crate::pages::Page;
 use crate::pages::info::Info;
 use crate::pages::processing::Processing;
-use crate::pages::recorder::{Recorder, ShowEnd};
+use crate::pages::recorder::{Counting, Recorder};
 use crate::pages::recovery::Recovery;
 use crate::pages::settings::{Chosen, Settings};
 use crate::strings::{Strings, t, tf};
 use crate::theme::{self, Colors};
 use crate::updates::Updates;
-use crate::{problem, skins, widgets};
+use crate::{problem, sheet, skins, widgets};
 
 actions!(impulcifer, [Quit]);
+
+/// The Kit draws a dialog at ten and the number of dialogs below it.
+const ABOVE_DIALOGS: usize = 100;
 
 pub struct Shell {
     desk: Desk,
@@ -48,6 +48,10 @@ pub struct Shell {
     /// How far each page is scrolled.
     scrolls: [ScrollHandle; Page::ALL.len()],
     speaking: Latest,
+    /// The dialog of a job, from the press on start until the person closes it.
+    sheet: Option<DialogId>,
+    /// The question that stands before the app ends during a job.
+    question: Option<DialogId>,
     /// The person has said that the app may end with the job.
     closing: bool,
     _subscriptions: Vec<Subscription>,
@@ -63,19 +67,34 @@ impl Shell {
     ) -> Self {
         let boot = Rc::new(boot);
         let jobs = cx.new(|_| Jobs::new(desk.clone()));
-        let updates = cx.new(|cx| Updates::new(desk.clone(), boot.install_kind, jobs.clone(), cx));
+        let updates =
+            cx.new(|cx| Updates::new(desk.clone(), boot.install_kind, jobs.clone(), window, cx));
         let recorder =
             cx.new(|cx| Recorder::new(desk.clone(), Rc::clone(&boot), jobs.clone(), window, cx));
         let processing =
             cx.new(|cx| Processing::new(desk.clone(), &boot, jobs.clone(), window, cx));
         let recovery = cx.new(|cx| Recovery::new(desk.clone(), jobs.clone(), window, cx));
         let settings = cx.new(|cx| Settings::new(desk.clone(), &preferences, window, cx));
-        let info = cx.new(|cx| Info::new(desk.clone(), &boot, updates.clone(), window, cx));
+        let info = cx.new(|cx| {
+            Info::new(
+                desk.clone(),
+                &boot,
+                updates.clone(),
+                jobs.clone(),
+                window,
+                cx,
+            )
+        });
         let subscriptions = vec![
             cx.observe(&recorder, |_, _, cx| cx.notify()),
-            cx.subscribe(&recorder, |shell, _, _: &ShowEnd, _| {
-                shell.scroll_of(Page::Recorder).scroll_to_bottom();
-            }),
+            cx.subscribe_in(
+                &recorder,
+                window,
+                |shell, _, counting, window, cx| match counting {
+                    Counting::Begun => shell.show_sheet(JobKind::Recording, window, cx),
+                    Counting::CalledOff => shell.close_sheet(window, cx),
+                },
+            ),
             cx.observe(&processing, |_, _, cx| cx.notify()),
             cx.observe(&recovery, |_, _, cx| cx.notify()),
             cx.observe(&settings, |_, _, cx| cx.notify()),
@@ -118,6 +137,8 @@ impl Shell {
             page: Page::Recorder,
             scrolls: std::array::from_fn(|_| ScrollHandle::new()),
             speaking: Latest::default(),
+            sheet: None,
+            question: None,
             closing: false,
             version: boot.version,
             _subscriptions: subscriptions,
@@ -153,6 +174,7 @@ impl Shell {
             Chosen::Skin(skin) => {
                 self.preferences.skin = skin;
                 self.desk.save_skin(skin);
+                self.apply_theme(window, cx);
             }
             Chosen::Frontend(frontend) => {
                 self.preferences.frontend = frontend;
@@ -170,7 +192,7 @@ impl Shell {
 
     fn apply_theme(&self, window: &Window, cx: &mut App) {
         let dark = theme::is_dark(self.preferences.theme, window.appearance());
-        theme::apply(dark, &self.preferences.language, cx);
+        theme::apply(dark, self.preferences.skin, &self.preferences.language, cx);
     }
 
     fn speak(&mut self, code: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,48 +299,45 @@ impl Shell {
             {
                 cx.quit();
             }
-            JobNews::Started(JobKind::Brir) => self.show_progress(window, cx),
-            // The state of a recording is the last card of its page.
-            JobNews::Playing | JobNews::Ended(JobKind::Recording) => {
-                self.scroll_of(Page::Recorder).scroll_to_bottom();
+            JobNews::Asked(kind) | JobNews::Started(kind) | JobNews::Wanted(kind) => {
+                self.show_sheet(*kind, window, cx);
             }
+            JobNews::GivenUp if !self.closing && self.jobs.read(cx).running().is_none() => {
+                self.close_sheet(window, cx);
+            }
+            JobNews::Questioned => self.close_sheet(window, cx),
             _ => {}
         }
     }
 
-    /// The progress and the log of a processing job. The dialog only shows them:
-    /// the job goes on when it is closed, and the strip below brings it back.
-    fn show_progress(&self, window: &mut Window, cx: &mut App) {
-        let jobs = self.jobs.clone();
-        let desk = self.desk.clone();
-        window.defer(cx, move |window, cx| {
-            window.open_dialog(cx, move |dialog, window, cx| {
-                let running = jobs.read(cx).running().is_some();
-                let close = if running {
-                    "job_sheet_hide"
-                } else {
-                    "button_close"
-                };
-                let close = widgets::button("close-progress", t(cx, close))
-                    .on_click(|_, window, cx| window.close_dialog(cx));
-                let log = jobs.clone();
-                let copy = widgets::button("copy-log", t(cx, "button_copy_log")).on_click(
-                    move |_, _, cx| {
-                        let text = log.read(cx).log_text(cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    },
-                );
-                let footer = DialogFooter::new()
-                    .child(copy)
-                    .children(widgets::open_output(&jobs, &desk, cx))
-                    .children(cancel_button(&jobs, cx))
-                    .child(close);
-                confirm::with_own_buttons(dialog)
-                    .width(px(700.0))
-                    .title(t(cx, "dialog_processing_title"))
-                    .child(jobs::sheet(&jobs, window, cx))
-                    .footer(footer)
-            });
+    /// Brings up the dialog of a job, which is asked for or runs or has ended. One
+    /// that is there already turns to this job.
+    fn show_sheet(&mut self, kind: JobKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_forward(Some(kind), cx);
+        if self.sheet.is_some() {
+            return;
+        }
+        let (shell, last) = (cx.entity(), Cell::new(kind));
+        self.sheet = Some(window.open_dialog(cx, move |dialog, window, cx| {
+            // It keeps what it says while it fades out.
+            if let Some(kind) = shell.read(cx).jobs.read(cx).shown {
+                last.set(kind);
+            }
+            sheet::build(dialog, &shell, last.get(), window, cx)
+        }));
+    }
+
+    pub fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sheet) = self.sheet.take() {
+            window.close_dialog_by_id(sheet, cx);
+            self.put_forward(None, cx);
+        }
+    }
+
+    fn put_forward(&self, kind: Option<JobKind>, cx: &mut Context<Self>) {
+        self.jobs.update(cx, |jobs, cx| {
+            jobs.shown = kind;
+            cx.notify();
         });
     }
 
@@ -327,93 +346,28 @@ impl Shell {
         &self.scrolls[at.unwrap_or(0)]
     }
 
-    /// The job that is asked for or runs in one line on every page, and how a
-    /// processing job ended until that is put away.
-    fn strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = Colors::get(cx);
-        let jobs = self.jobs.read(cx);
-        let job = jobs.job().filter(|job| {
-            let stays = job.is_running() || job.view.kind == JobKind::Brir;
-            stays && jobs.asked().is_none()
-        });
-        let kind = jobs.asked().or(job.map(|job| job.view.kind))?;
-        let line = match job {
-            None => t(cx, "job_starting"),
-            Some(_) if self.closing => t(cx, "closing_after_job"),
-            Some(job) => jobs::state_line(job, cx),
-        };
-        let ink = match job.map(|job| job.view.status) {
-            _ if self.closing => c.warning,
-            Some(JobStatus::Failed) => c.danger,
-            Some(JobStatus::Succeeded) => c.success,
-            _ => c.muted,
-        };
-        let details = job.filter(|_| kind == JobKind::Brir).map(|_| {
-            widgets::button("show-progress", t(cx, "action_show_progress"))
-                .on_click(cx.listener(|shell, _, window, cx| shell.show_progress(window, cx)))
-        });
-        let dismiss = job.filter(|job| !job.is_running()).map(|_| {
-            widgets::icon_button("dismiss-job", IconName::X, t(cx, "button_close")).on_click(
-                cx.listener(|shell, _, _, cx| {
-                    shell.jobs.update(cx, |jobs, cx| jobs.dismiss(cx));
-                }),
-            )
-        });
-        let words = h_flex()
-            .flex_1()
-            .min_w(px(220.0))
-            .gap(theme::SPACE_3)
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(theme::LABEL)
-                    .child(jobs::kind_name(kind, cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(theme::TEXT_META)
-                    .text_color(ink)
-                    .child(line),
-            );
-        let bar = job.map(|job| {
-            div()
-                .w(px(200.0))
-                .child(jobs::progress("strip-progress", job, cx))
-        });
-        let output = job.and_then(|_| widgets::open_output(&self.jobs, &self.desk, cx));
-        Some(
-            h_flex()
-                .id("job-strip")
-                .role(Role::Status)
-                .w_full()
-                .flex_none()
-                .flex_wrap()
-                .min_h(px(48.0))
-                .px(theme::SPACE_5)
-                .py(theme::SPACE_2)
-                .gap(theme::SPACE_3)
-                .border_t_1()
-                .border_color(c.border)
-                .bg(c.band)
-                .child(words)
-                .children(bar)
-                .children(output)
-                .children(details)
-                .children(cancel_button(&self.jobs, cx))
-                .children(dismiss)
-                .into_any_element(),
-        )
+    pub fn recorder(&self) -> &Entity<Recorder> {
+        &self.recorder
+    }
+    pub fn jobs(&self) -> &Entity<Jobs> {
+        &self.jobs
+    }
+    pub fn updates(&self) -> &Entity<Updates> {
+        &self.updates
+    }
+    pub fn desk(&self) -> &Desk {
+        &self.desk
+    }
+    pub fn is_closing(&self) -> bool {
+        self.closing
     }
 
     // ---- Closing
 
     /// Whether the window may close now. While a job runs or is about to, the
-    /// person is asked first. A start is then withdrawn and a job cancelled, or
-    /// waited for if it cannot be, and the app ends with it. Closing once more
-    /// does not wait.
+    /// person is asked first, above the dialog of the job. A start is then
+    /// withdrawn and a job cancelled, or waited for if it cannot be, and the app
+    /// ends with it. Closing once more does not wait.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let jobs = self.jobs.read(cx);
         let Some(kind) = jobs.busy_with().filter(|_| !self.closing) else {
@@ -436,21 +390,23 @@ impl Shell {
         };
         let confirm = word.clone();
         let shell = cx.weak_entity();
-        // Outside the update of the shell, which the dialogs below may read.
-        window.defer(cx, move |window, cx| {
-            window.close_all_dialogs(cx);
-            let question = Question {
-                title: |cx| t(cx, "close_running_title"),
-                about: Rc::new(move |cx| word(cx, "close_running_body", "close_waiting_body")),
-                confirm: Rc::new(move |cx| {
-                    confirm(cx, "close_running_confirm", "close_waiting_confirm")
-                }),
-                look,
-            };
-            confirm::ask(question, window, cx, move |window, cx| {
-                let _ = shell.update(cx, |shell, cx| shell.end(window, cx));
-            });
+        let question = Question {
+            title: |cx| t(cx, "close_running_title"),
+            about: Rc::new(move |cx| word(cx, "close_running_body", "close_waiting_body")),
+            confirm: Rc::new(move |cx| {
+                confirm(cx, "close_running_confirm", "close_waiting_confirm")
+            }),
+            look,
+            over_job: true,
+        };
+        // One that still stands there from before would be below this one.
+        if let Some(before) = self.question.take() {
+            window.close_dialog_by_id(before, cx);
+        }
+        let asked = confirm::ask(question, window, cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.end(window, cx));
         });
+        self.question = Some(asked);
         false
     }
 
@@ -488,22 +444,6 @@ pub fn set_menus(cx: &mut App) {
     }]);
 }
 
-fn cancel_button(jobs: &Entity<Jobs>, cx: &App) -> Option<AnyElement> {
-    let this = jobs.read(cx);
-    if this.busy_with().is_none() || !this.can_stop() {
-        return None;
-    }
-    let job = this.running().filter(|_| this.asked().is_none());
-    let stopping = job.is_some_and(|job| job.view.status == JobStatus::CancelRequested);
-    let jobs = jobs.clone();
-    Some(
-        widgets::button("cancel-job", t(cx, "button_cancel"))
-            .disabled(stopping)
-            .on_click(move |_, window, cx| jobs.update(cx, |jobs, cx| jobs.cancel(window, cx)))
-            .into_any_element(),
-    )
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let parts = match self.page {
@@ -521,42 +461,45 @@ impl Render for Shell {
             Skin::Studio => skins::studio(parts, self.page, self.version, &scroll, window, cx),
         };
         let c = Colors::get(cx);
-        // The skins colour the strip below it, so it has no colour of its own.
+        // The skins colour what is below it, so it has no colour of its own.
         let title_bar = TitleBar::new()
             .bg(transparent_black())
             .border_color(transparent_black())
             .on_close_window(cx.listener(|shell, _, window, cx| shell.close(window, cx)));
+        // Above every dialog, and nothing below it takes part in a press on it:
+        // the window can be moved, put away and closed while a job runs.
+        let title_bar = div()
+            .id("window-strip")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .child(title_bar);
         v_flex()
             .relative()
             .size_full()
-            .bg(c.sheet)
+            .bg(c.window)
             .text_color(c.text)
             .text_size(theme::TEXT_UI)
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .when_some(self.strip(cx), |column, strip| column.child(strip))
-            .child(div().absolute().top_0().left_0().right_0().child(title_bar))
+            .child(deferred(title_bar).with_priority(ABOVE_DIALOGS))
     }
 }
 
 #[cfg(test)]
 impl Shell {
-    pub fn recorder(&self) -> &Entity<Recorder> {
-        &self.recorder
-    }
     pub fn processing(&self) -> &Entity<Processing> {
         &self.processing
     }
     pub fn recovery(&self) -> &Entity<Recovery> {
         &self.recovery
     }
-    pub fn jobs(&self) -> &Entity<Jobs> {
-        &self.jobs
-    }
     pub fn job<'a>(&self, cx: &'a App) -> Option<&'a jobs::Job> {
         self.jobs.read(cx).job()
     }
-    pub fn is_closing(&self) -> bool {
-        self.closing
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
     }
     pub fn preferences(&self) -> &Preferences {
         &self.preferences

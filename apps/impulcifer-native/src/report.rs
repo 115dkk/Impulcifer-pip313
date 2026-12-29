@@ -2,14 +2,14 @@
 //! act on, in sentences, then the numbers they rest on for each speaker and ear.
 
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::desk::{Alignment, HeadphoneAverage, JobResult, JobStatus, LowEnd, SLOTS, Severity};
 use crate::jobs::{self, Job};
 use crate::strings::{label, t, tf};
 use crate::theme::{self, Colors};
-use crate::widgets::{self, Cell, code, fact, muted, note, table};
+use crate::widgets::{self, Cell, Help, Mark, code, fact, note, table};
 
 /// From here on a number is worth a word, as in the README of the output.
 const HEAD_TURNED_DEG: f64 = 3.0;
@@ -66,17 +66,29 @@ fn turned(yaw: f64, cx: &App) -> SharedString {
     tf(cx, "value_itd_yaw", &[("deg", &deg), ("side", &side)])
 }
 
-fn section(title: SharedString, children: Vec<AnyElement>) -> AnyElement {
+fn section(
+    id: &'static str,
+    title: SharedString,
+    help: Option<Help>,
+    children: Vec<AnyElement>,
+) -> AnyElement {
+    let mark = help.map(|help| Mark::new(id, title.clone(), help));
     v_flex()
         .w_full()
         .flex_none()
         .gap(theme::SPACE_2)
         .child(
-            div()
-                .text_size(theme::TEXT_HEADING)
-                .line_height(px(22.0))
-                .font_weight(theme::LABEL)
-                .child(title),
+            h_flex()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(theme::TEXT_HEADING)
+                        .line_height(px(22.0))
+                        .font_weight(theme::TITLE)
+                        .child(title),
+                )
+                .children(mark),
         )
         .children(children)
         .into_any_element()
@@ -244,8 +256,8 @@ fn low_end(report: &LowEnd, cx: &App) -> AnyElement {
     let numbers = table("low-end-table", &columns, lines.collect(), cx);
     let from = format!("{:.1}", report.requested_head_ms);
     if !extended(report) {
-        let hint = muted(t(cx, "low_end_hint_band"), cx).into_any_element();
-        return section(t(cx, "low_end_title_cut"), vec![numbers, hint]);
+        let help = Help::of(&["low_end_hint_band"], cx);
+        return section("low-end", t(cx, "low_end_title_cut"), help, vec![numbers]);
     }
     let to = format!("{:.1}", report.effective_head_ms);
     let title = tf(
@@ -258,10 +270,7 @@ fn low_end(report: &LowEnd, cx: &App) -> AnyElement {
     let values = [("residual", &*residual), ("latency", &*latency)];
     let text = widgets::finding(tf(cx, "low_end_body_extended", &values), cx);
     let hint = tf(cx, "low_end_hint_latency", &[("from", &from)]);
-    section(
-        title,
-        vec![text, numbers, muted(hint, cx).into_any_element()],
-    )
+    section("low-end", title, Help::new([hint]), vec![text, numbers])
 }
 
 fn alignment(report: &Alignment, cx: &App) -> AnyElement {
@@ -355,10 +364,11 @@ fn alignment(report: &Alignment, cx: &App) -> AnyElement {
     ];
     let columns = columns.map(|key| t(cx, key));
     let numbers = table("timing-table", &columns, lines.collect(), cx);
-    let hint = muted(t(cx, "hint_itd_report"), cx).into_any_element();
     section(
+        "ear-timing",
         t(cx, "label_itd_report"),
-        vec![widgets::facts(facts).into_any_element(), numbers, hint],
+        Help::of(&["hint_itd_report"], cx),
+        vec![widgets::facts(facts).into_any_element(), numbers],
     )
 }
 
@@ -377,6 +387,11 @@ fn headphones(report: &HeadphoneAverage, cx: &App) -> AnyElement {
     let numbers = table("spread-table", &columns, lines.collect(), cx);
     let count = report.files.len().to_string();
     let title = tf(cx, "label_headphone_average_title", &[("count", &count)]);
-    let hint = muted(t(cx, "hint_headphone_spread"), cx).into_any_element();
-    section(title, vec![files.into_any_element(), numbers, hint])
+    let help = Help::of(&["hint_headphone_spread"], cx);
+    section(
+        "headphone-spread",
+        title,
+        help,
+        vec![files.into_any_element(), numbers],
+    )
 }

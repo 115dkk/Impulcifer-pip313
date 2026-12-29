@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 
 use super::{Screen, StandIn};
 use crate::desk::{
-    BrirRequest, ChannelOrder, JobResult, JobStatus, Mode, Purpose, RecordingOptions,
-    RecordingSource, SharePreference, SweepSpec,
+    BrirRequest, ChannelOrder, JobKind, JobResult, JobStatus, Mode, Purpose, RecordingOptions,
+    RecordingSource, SharePreference, SweepSpec, UpdateInfo,
 };
 use crate::measured::Assigned;
-use crate::options::{self, Block, Entry, Opt};
+use crate::options::{self, Block, Entry, Fold, Opt};
 use crate::pages::Page;
 use crate::pages::processing::Processing;
 use crate::pages::recorder::Recorder;
@@ -57,6 +57,11 @@ impl Screen<'_> {
     }
 }
 
+/// Every group that the person has to switch on.
+fn folds() -> impl Iterator<Item = &'static Fold> {
+    options::blocks().flat_map(|block| block.folds)
+}
+
 fn fields(request: &BrirRequest) -> serde_json::Map<String, Value> {
     match serde_json::to_value(&request.config).unwrap() {
         Value::Object(fields) => fields,
@@ -66,16 +71,20 @@ fn fields(request: &BrirRequest) -> serde_json::Map<String, Value> {
 
 /// Other values than the one an option starts with.
 fn others(option: &Opt, start: &str) -> Vec<String> {
-    let entries = |entries: Vec<(&'static str, crate::form::Say)>| {
-        let values = entries.into_iter().map(|(value, _)| value.to_owned());
+    let entries = |values: Vec<&'static str>| {
+        let values = values.into_iter().map(str::to_owned);
         values.filter(|value| value != start).collect()
     };
     match &option.entry {
         Entry::Toggle => vec![(start != "true").to_string()],
         Entry::Number(_) => vec!["37".into()],
         Entry::Text => vec!["FL,FR".into()],
-        Entry::Choice(choices) => entries(choices()),
-        Entry::Several(choices) => entries(choices()),
+        Entry::Choice(choices) | Entry::Segments(choices) => {
+            entries(choices().into_iter().map(|(value, _)| value).collect())
+        }
+        Entry::Several(choices) => {
+            entries(choices().into_iter().map(|(value, ..)| value).collect())
+        }
         Entry::File(_) => vec!["some file".into()],
         Entry::Takes => vec!["one.wav".into(), "one.wav\ntwo.wav".into()],
         Entry::PerSpeaker => vec!["FL:300,BR:250".into()],
@@ -112,6 +121,7 @@ async fn the_page_reaches_every_field_of_a_job_and_sends_only_what_it_offers(
         &[
             ("sofa", "true"),
             ("layout_files", "listed"),
+            ("resample", "true"),
             ("vbass", "true"),
         ],
         &[("vbass", "true"), ("vbass_mode", "manual")],
@@ -134,6 +144,7 @@ async fn the_page_reaches_every_field_of_a_job_and_sends_only_what_it_offers(
     let default = fields(&BrirRequest::default());
     let mut reached = BTreeSet::new();
     let here = [("dir_path", folder.as_str())];
+    screen.put(&folds().map(|fold| (fold.id, "true")).collect::<Vec<_>>());
     for state in states {
         screen.put(&here);
         screen.put(state);
@@ -201,6 +212,78 @@ async fn an_untouched_page_asks_for_nothing_but_the_defaults(cx: &mut TestAppCon
     assert_eq!(request, default);
 }
 
+/// What is typed in a group that is off stays there and goes nowhere: the job
+/// gets the service's defaults until the person switches the group on.
+#[gpui_kit::test]
+async fn a_group_that_is_off_sends_the_defaults_whatever_was_typed(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    screen.go(Page::Processing);
+    let given = [
+        ("dir_path", "somewhere"),
+        ("do_headphone_compensation", "false"),
+        ("vbass", "true"),
+    ];
+    let start = ProcessingConfig::default();
+    for (id, mode) in [
+        ("tone", "eq"),
+        ("time", "eq"),
+        ("output", "eq"),
+        ("correction", "eq"),
+        ("more_room_eq", "eq"),
+        ("more_tuning", "tuning"),
+        ("more_tuning2", "tuning2"),
+        ("more_vbass", "eq"),
+    ] {
+        screen.put(&given);
+        screen.put(&[("room_mode", mode)]);
+        let request = |screen: &mut Screen| screen.page(|page, _, cx| page.as_entered(cx));
+        let default = request(&mut screen);
+        let fold = folds().find(|fold| fold.id == id).unwrap();
+        let typed: Vec<_> = fold
+            .options()
+            .filter_map(|option| Some((option.id, others(option, &(option.start)(&start)).pop()?)))
+            .collect();
+        for (option, value) in &typed {
+            screen.put(&[(option, value)]);
+        }
+        assert!(
+            request(&mut screen) == default,
+            "{id} is sent while it is off"
+        );
+        for (option, value) in &typed {
+            let kept = screen.page(|page, _, cx| page.typed_in(option, cx));
+            assert_eq!(kept, *value, "{option} of {id} was not kept");
+        }
+        screen.put(&[(id, "true")]);
+        let sent = request(&mut screen);
+        assert!(sent != default, "{id} is not sent while it is on");
+        screen.put(&[(id, "false")]);
+        assert!(
+            request(&mut screen) == default,
+            "{id} is sent after it was on"
+        );
+        screen.put(&[(id, "true")]);
+        assert!(request(&mut screen) == sent, "{id} is another than before");
+        // Back to how it started.
+        screen.put(&[(id, "false")]);
+        for option in fold.options() {
+            screen.put(&[(option.id, &(option.start)(&start))]);
+        }
+    }
+
+    // The same with the switch on the page.
+    let gain = |screen: &mut Screen| {
+        let request = screen.page(|page, _, cx| page.as_entered(cx));
+        request.config.bass_boost_gain
+    };
+    screen.put(&[("do_room_correction", "true"), ("bass_boost_gain", "4")]);
+    assert_eq!(gain(&mut screen), 0.0);
+    screen.click("tone");
+    assert_eq!(gain(&mut screen), 4.0);
+    screen.click("tone");
+    assert_eq!(gain(&mut screen), 0.0);
+}
+
 /// `web-request.json` is what `gatherBrirPayload()` of the Tauri page returned
 /// (apps/impulcifer-app/ui, opened as `ui_gallery.py` does) after these choices
 /// were made with that page's own controls; only the folder is a stand-in.
@@ -259,6 +342,7 @@ async fn the_same_choices_make_the_request_of_the_tauri_page(cx: &mut TestAppCon
         ("head_radius", "9"),
         ("decay_per_channel", "true"),
         ("decay_channels", "FL:300,BR:250"),
+        ("resample", "true"),
         ("fs", "44100"),
         ("jamesdsp", "true"),
         ("sofa", "true"),
@@ -275,6 +359,9 @@ async fn the_same_choices_make_the_request_of_the_tauri_page(cx: &mut TestAppCon
         ("vbass_hp", "20"),
         ("vbass_polarity", "invert"),
     ]);
+    // In Studio the page had its four tabs switched on; the details of the steps
+    // have no switch there.
+    screen.put(&folds().map(|fold| (fold.id, "true")).collect::<Vec<_>>());
     let ours = screen.page(|page, _, cx| page.request(cx).ok().unwrap());
     let mut theirs: Value =
         serde_json::from_str(include_str!("../../tests/web-request.json")).unwrap();
@@ -535,14 +622,55 @@ async fn a_guided_step_counts_down_and_records_its_speakers(cx: &mut TestAppCont
         "{}",
         result.record_path
     );
-    // Its own card shows what the checks said, not the one of the recording too.
-    assert_eq!(recorder(&mut screen, |page, _, cx| page.notes(cx)), 0);
+    assert_eq!(recorder(&mut screen, |page, _, _| page.steps_heard()), 1);
     // The stand-in ears hear it at 30°, so the step has to be recorded again and
     // stays.
     assert!(!result.checks.is_empty());
     screen.cx.run_until_parked();
     let step = screen.read(|shell, cx| shell.recorder().read(cx).guided_step());
     assert_eq!(step, 2);
+}
+
+/// The countdown of a step stands in the dialog of the recording, so no other job
+/// begins before that is closed. The news of a version waits for it as well.
+#[gpui_kit::test]
+async fn an_update_waits_for_the_dialog_of_a_recording(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(40.0), "en", cx).await;
+    screen.go(Page::Recorder);
+    let folder = screen.home.path().join("turning");
+    recorder(&mut screen, |page, window, cx| {
+        let folder = folder.to_str().unwrap().to_owned();
+        crate::form::enter(page.folder(), folder, window, cx);
+    });
+    screen.choose("recording-method", "down", 2);
+    screen.click("record-step");
+    screen.with(|shell, window, cx| {
+        let updates = shell.read(cx).updates().clone();
+        updates.update(cx, |updates, cx| {
+            let newer = UpdateInfo {
+                update_available: true,
+                current_version: "3.27.0".into(),
+                latest_version: Some("3.28.0".into()),
+                download_url: Some("https://example.com/setup.exe".into()),
+                release_notes: None,
+                release_url: None,
+            };
+            updates.heard(Ok(newer), window, cx);
+            updates.download(window, cx);
+        });
+    });
+    screen.cx.run_until_parked();
+    assert_eq!(screen.busy(), None);
+    assert!(screen.shows("cancel-countdown") && !screen.shows("later"));
+    for _ in 0..8 {
+        screen.cx.executor().advance_clock(Duration::from_secs(1));
+        screen.cx.run_until_parked();
+    }
+    screen.wait_for_job(JobStatus::Succeeded);
+    assert_eq!(screen.job().unwrap().0, JobKind::Recording);
+    assert!(screen.shows("close-job") && !screen.shows("later"));
+    screen.click("close-job");
+    assert!(!screen.shows("job-sheet") && screen.shows("later"));
 }
 
 /// The countdown gives time to change things on the page, and a plan can be
@@ -553,10 +681,14 @@ async fn a_recording_stays_the_one_it_was_started_as(cx: &mut TestAppContext) {
     screen.go(Page::Recorder);
     screen.ask_to_record();
     screen.click("confirm");
-    screen.choose("recording-method", "down", 2);
+    recorder(&mut screen, |page, window, cx| {
+        page.turn("stereo", window, cx)
+    });
     screen.wait_for_job(JobStatus::Succeeded);
-    let checked = recorder(&mut screen, |page, _, cx| page.notes(cx));
-    assert!(checked > 0, "its checks went to the plan");
+    screen.cx.run_until_parked();
+    let heard = recorder(&mut screen, |page, _, _| page.steps_heard());
+    assert_eq!(heard, 0, "its checks went to the plan");
+    screen.click("close-job");
 
     screen.click("record-step");
     let elsewhere = screen.home.path().join("elsewhere");

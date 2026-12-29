@@ -13,7 +13,7 @@ use crate::desk::{
 };
 use crate::form::typed;
 use crate::measured::{self, Assigned};
-use crate::options::Values as _;
+use crate::options::{self, Values as _};
 use crate::problem::{Sentence, Trouble};
 use crate::strings::{t, tf};
 use crate::theme::{self, Colors};
@@ -94,8 +94,28 @@ impl Processing {
             "eq_left" | "eq_left_file" => self.about_eq(id, EqSlot::Left, cx),
             "eq_right" | "eq_right_file" => self.about_eq(id, EqSlot::Right, cx),
             "eq_result" => self.about_ears(cx),
+            "room_tuning2_high_basis" => self.about_limit(cx),
+            "remove_silent_channels" => self.about_silent(cx),
             _ => Vec::new(),
         }
+    }
+
+    /// A rule for the automatic limit that has nothing to work with.
+    fn about_limit(&self, cx: &App) -> Vec<AnyElement> {
+        if !options::limit_lacks_facts(&Entered(self, cx)) {
+            return Vec::new();
+        }
+        let text = t(cx, "hint_room_tuning2_high_needs_facts");
+        vec![note(Severity::Warning, text, None, cx).into_any_element()]
+    }
+
+    /// Other programs may not find the channels any more.
+    fn about_silent(&self, cx: &App) -> Vec<AnyElement> {
+        if !Entered(self, cx).on("remove_silent_channels") {
+            return Vec::new();
+        }
+        let text = t(cx, "tooltip_remove_silent_channels");
+        vec![note(Severity::Warning, text, None, cx).into_any_element()]
     }
 
     // ---- Recordings
@@ -446,7 +466,7 @@ fn ear_text(found: &EqInspection, feed: Option<EqFeed>, cx: &App) -> SharedStrin
 /// that has its own.
 fn plot(curves: &EqCurves, cx: &App) -> AnyElement {
     let c = Colors::get(cx).clone();
-    let ears = [(&curves.left, c.accent_ink), (&curves.right, c.warning)];
+    let ears = [(&curves.left, c.left), (&curves.right, c.right)];
     let same = curves.left == curves.right;
     let lines: Vec<(Vec<f64>, Hsla)> = ears
         .into_iter()
@@ -457,7 +477,7 @@ fn plot(curves: &EqCurves, cx: &App) -> AnyElement {
     let peak = peak.fold(6.0_f64, |peak, db| peak.max(db.abs()));
     let reach = (peak / 6.0).ceil() * 6.0;
     let frequency = Rc::new(curves.frequency.clone());
-    let (grid, axis) = (c.hairline, c.border_strong);
+    let (grid, axis) = (c.line, c.field_line);
     let drawing = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -516,8 +536,8 @@ fn plot(curves: &EqCurves, cx: &App) -> AnyElement {
         };
         h_flex()
             .gap(theme::SPACE_4)
-            .child(ear(c.accent_ink, "eq_slot_left"))
-            .child(ear(c.warning, "eq_slot_right"))
+            .child(ear(c.left, "eq_slot_left"))
+            .child(ear(c.right, "eq_slot_right"))
     });
     div()
         .w_full()
@@ -527,7 +547,8 @@ fn plot(curves: &EqCurves, cx: &App) -> AnyElement {
                 .h(px(120.0))
                 .rounded(theme::RADIUS)
                 .border_1()
-                .border_color(c.border)
+                .border_color(c.field_line)
+                .bg(if c.dark { c.window } else { c.field })
                 .overflow_hidden()
                 .child(drawing),
         )

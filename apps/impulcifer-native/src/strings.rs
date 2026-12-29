@@ -37,6 +37,22 @@ pub fn label(cx: &App, key: &str) -> SharedString {
     }
 }
 
+/// [`label`] for a field that shows its unit itself: the name without the unit in
+/// brackets at its end, and that unit.
+pub fn label_and_unit(cx: &App, key: &str) -> (SharedString, Option<SharedString>) {
+    let text = label(cx, key);
+    match apart(&text) {
+        Some((name, unit)) => (name.to_owned().into(), Some(unit.to_owned().into())),
+        None => (text, None),
+    }
+}
+
+fn apart(text: &str) -> Option<(&str, &str)> {
+    let inside = text.strip_suffix([')', '）'])?;
+    let (name, unit) = inside.rsplit_once(['(', '（'])?;
+    Some((name.trim_end(), unit))
+}
+
 fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -69,5 +85,13 @@ mod tests {
     fn a_value_with_braces_is_not_filled_again() {
         let filled = super::fill("{a} → {b} {c", &[("a", "{b}"), ("b", "2")]);
         assert_eq!(filled, "{b} → 2 {c");
+    }
+
+    #[test]
+    fn a_unit_is_taken_from_the_end_of_a_label() {
+        let volume = super::apart("Объём комнаты (м³)");
+        assert_eq!(volume, Some(("Объём комнаты", "м³")));
+        assert_eq!(super::apart("头部半径（cm）"), Some(("头部半径", "cm")));
+        assert_eq!(super::apart("Tilt"), None);
     }
 }

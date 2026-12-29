@@ -10,10 +10,10 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Recorder, ShowEnd, Take};
+use super::{Counting, Recorder, Take};
 use crate::desk::{
-    CheckResult, GuidedTake, JobKind, JobStatus, Mode, RecordingOptions, RecordingResult,
-    RecordingSource, Severity,
+    CheckResult, GuidedTake, JobKind, Mode, RecordingOptions, RecordingResult, RecordingSource,
+    Severity,
 };
 use crate::form::Say;
 use crate::jobs;
@@ -35,14 +35,22 @@ struct Countdown {
     _task: Task<()>,
 }
 
+/// What the person has to do before a step begins to record.
+pub struct Turning {
+    pub seconds: u32,
+    pub step: SharedString,
+    pub instruction: SharedString,
+    pub plays: SharedString,
+}
+
 #[derive(Default)]
 pub struct Guided {
     step: usize,
     /// What the checks said about the steps recorded so far.
     outcomes: HashMap<StepKey, Vec<CheckResult>>,
     countdown: Option<Countdown>,
-    /// The step that the last recording is for, while it runs and afterwards. None
-    /// for a recording outside a plan.
+    /// The step that the last recording is for. None for a recording outside a
+    /// plan.
     pub(super) recorded: Option<StepKey>,
 }
 
@@ -102,6 +110,15 @@ fn instruction(plan: &str, take: &GuidedTake, cx: &App) -> SharedString {
     }
 }
 
+/// Which speakers a step plays, and where the person should hear them.
+fn plays(take: &GuidedTake, cx: &App) -> SharedString {
+    let sources = take.sources.iter();
+    let sources =
+        sources.map(|source| format!("{} ({})", source.speaker, direction(source.azimuth, cx)));
+    let sources = sources.collect::<Vec<_>>().join(", ");
+    format!("{}: {sources}", label(cx, "label_guided_plays")).into()
+}
+
 impl Recorder {
     /// The plan of the method that was chosen; None while every speaker stands in
     /// its own place.
@@ -150,14 +167,16 @@ impl Recorder {
     }
 
     pub(super) fn go_to_step(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.guided.countdown = None;
+        self.stop_counting(cx);
         self.guided.step = step;
         self.look(window, cx);
         cx.notify();
     }
 
-    pub(super) fn stop_counting(&mut self, cx: &mut Context<Self>) {
-        self.guided.countdown = None;
+    pub fn stop_counting(&mut self, cx: &mut Context<Self>) {
+        if self.guided.countdown.take().is_some() {
+            cx.emit(Counting::CalledOff);
+        }
         cx.notify();
     }
 
@@ -205,7 +224,7 @@ impl Recorder {
             take: Take { request, step },
             _task: task,
         });
-        cx.emit(ShowEnd);
+        cx.emit(Counting::Begun);
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -217,18 +236,10 @@ impl Recorder {
         if countdown.left > 0 {
             return false;
         }
-        // Another job may have started meanwhile; this step does not then.
         if let Some(Countdown { take, .. }) = self.guided.countdown.take() {
             self.start(take, window, cx);
         }
         true
-    }
-
-    /// Whether the last recording is a step of the plan on the page, which shows
-    /// what the checks said about it.
-    pub(super) fn shows_recorded_step(&self, cx: &App) -> bool {
-        let step = self.guided.recorded.as_ref();
-        self.plan(cx).is_some() && step.is_some_and(|step| *step == self.step_key(step.3, cx))
     }
 
     /// A clean step moves on to the next one that is not recorded yet. One with
@@ -258,32 +269,23 @@ impl Recorder {
         Some(outcome)
     }
 
-    /// The countdown while it runs, with the way out of it.
-    pub(super) fn countdown(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let left = self.guided.countdown.as_ref()?.left.to_string();
-        let text = tf(cx, "guided_countdown", &[("seconds", &left)]);
-        let cancel = widgets::button("cancel-countdown", t(cx, "button_cancel"))
-            .on_click(cx.listener(|page, _, _, cx| page.stop_counting(cx)));
-        Some(
-            h_flex()
-                .id("countdown")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .flex_1()
-                .min_w_0()
-                .justify_end()
-                .gap(theme::SPACE_3)
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(theme::TEXT_UI)
-                        .line_height(px(20.0))
-                        .font_weight(theme::LABEL)
-                        .child(text),
-                )
-                .child(cancel)
-                .into_any_element(),
-        )
+    fn step_title(&self, steps: usize, cx: &App) -> SharedString {
+        let step = (self.guided.step + 1).to_string();
+        let values = [("index", &*step), ("total", &steps.to_string())];
+        tf(cx, "label_guided_step", &values)
+    }
+
+    /// What the dialog shows while the countdown runs.
+    pub fn turning(&self, cx: &App) -> Option<Turning> {
+        let seconds = self.guided.countdown.as_ref()?.left;
+        let takes = self.plan(cx)?;
+        let take = takes.get(self.guided.step)?;
+        Some(Turning {
+            seconds,
+            step: self.step_title(takes.len(), cx),
+            instruction: instruction(&self.method.value(cx), take, cx),
+            plays: plays(take, cx),
+        })
     }
 
     /// The steps of the plan beside what to do for the one that is chosen.
@@ -298,20 +300,7 @@ impl Recorder {
             .map(|(at, take)| self.step_line(at, take, cx))
             .collect();
         let method = self.method.value(cx);
-        let title = tf(
-            cx,
-            "label_guided_step",
-            &[
-                ("index", &(self.guided.step + 1).to_string()),
-                ("total", &takes.len().to_string()),
-            ],
-        );
-        let plays = take
-            .sources
-            .iter()
-            .map(|source| format!("{} ({})", source.speaker, direction(source.azimuth, cx)));
-        let plays = plays.collect::<Vec<_>>().join(", ");
-        let plays = format!("{}: {plays}", label(cx, "label_guided_plays"));
+        let title = self.step_title(takes.len(), cx);
         let done = takes.iter().enumerate().all(|(at, _)| {
             let outcome = self.outcome(at, cx);
             outcome.is_some_and(|checks| !checks.iter().any(|c| c.severity == Severity::Error))
@@ -351,11 +340,11 @@ impl Recorder {
                     .child(
                         div()
                             .text_size(theme::TEXT_HEADING)
-                            .line_height(px(22.0))
-                            .font_weight(theme::LABEL)
+                            .line_height(px(24.0))
+                            .font_weight(theme::TITLE)
                             .child(instruction(&method, take, cx)),
                     )
-                    .child(widgets::finding(plays.into(), cx)),
+                    .child(widgets::finding(plays(take, cx), cx)),
             )
             .children(notes)
             .child(moves);
@@ -364,7 +353,6 @@ impl Recorder {
             .w_full()
             .flex_wrap()
             .items_start()
-            .py(theme::SPACE_3)
             .gap(theme::SPACE_5)
             .child(
                 v_flex()
@@ -383,14 +371,12 @@ impl Recorder {
     fn step_line(&self, at: usize, take: &GuidedTake, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::get(cx).clone();
         let chosen = at == self.guided.step;
-        let jobs = self.jobs.read(cx);
-        let running = jobs.busy_with().is_some() || self.is_counting();
-        let recording = self.guided.recorded.as_ref() == Some(&self.step_key(at, cx))
-            && jobs
-                .of(JobKind::Recording)
-                .is_some_and(|job| job.view.status == JobStatus::Running);
+        let busy = self.jobs.read(cx).busy_with();
+        let running = busy.is_some() || self.is_counting();
+        let recording = busy == Some(JobKind::Recording)
+            && self.guided.recorded.as_ref() == Some(&self.step_key(at, cx));
         let (state, ink) = match self.outcome(at, cx) {
-            _ if recording => ("speaker_state_recording", c.accent_ink),
+            _ if recording => ("speaker_state_recording", c.danger),
             None => ("guided_status_todo", c.muted),
             Some([]) => ("guided_status_ok", c.success),
             Some(checks) if checks.iter().any(|check| check.severity == Severity::Error) => {
@@ -416,9 +402,9 @@ impl Recorder {
             .rounded(theme::RADIUS)
             .border_1()
             .border_color(transparent_black())
-            .focus_visible(move |style| style.border_color(c.accent_ink))
-            .when(chosen, |line| line.bg(c.pressed))
-            .when(!running, |line| {
+            .focus_visible(move |style| style.border_color(c.ink))
+            .when(chosen, |line| line.bg(c.accent_soft))
+            .when(!running && !chosen, |line| {
                 line.hover(move |style| style.bg(c.hover))
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.go_to_step(at, window, cx);
@@ -444,6 +430,15 @@ impl Recorder {
 impl Recorder {
     pub fn guided_step(&self) -> usize {
         self.guided.step
+    }
+    /// How many steps have been recorded, of whatever plan.
+    pub fn steps_heard(&self) -> usize {
+        self.guided.outcomes.len()
+    }
+    /// Chooses a method as the person does, also while a dialog is above the page.
+    pub fn turn(&mut self, method: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.method.choose(method, window, cx);
+        self.method_chosen(window, cx);
     }
     pub fn seconds_left(&self) -> Option<u32> {
         self.guided
