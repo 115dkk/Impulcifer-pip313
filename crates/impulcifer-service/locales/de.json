@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "Lassen Sie das Feld leer, um headphones.wav aus dem Aufnahmeordner zu verwenden.",
   "hint_room_mic_calibration": "Lassen Sie das Feld leer, um room-mic-calibration (.csv oder .txt) aus dem Aufnahmeordner zu verwenden, falls vorhanden.",
   "hint_room_target": "Lassen Sie das Feld leer, um room-target (.csv oder .txt) aus dem Aufnahmeordner zu verwenden. Fehlt die Datei, ist die Zielkurve flach.",
+  "recording_status_recording_speaker": "Aktuelle Aufnahme: {speaker} ({index}/{total})",
   "speaker_state_waiting": "Wartet",
   "speaker_state_recording": "Aufnahme läuft",
   "speaker_state_done": "Aufgenommen",

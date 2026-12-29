@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "Laissez ce champ vide pour utiliser headphones.wav dans le dossier d’enregistrement.",
   "hint_room_mic_calibration": "Laissez ce champ vide pour utiliser room-mic-calibration (.csv ou .txt) du dossier d’enregistrement, s’il existe.",
   "hint_room_target": "Laissez ce champ vide pour utiliser room-target (.csv ou .txt) du dossier d’enregistrement. Sans ce fichier, la cible est plate.",
+  "recording_status_recording_speaker": "Enregistrement de {speaker} ({index}/{total})",
   "speaker_state_waiting": "En attente",
   "speaker_state_recording": "Enregistrement",
   "speaker_state_done": "Enregistré",

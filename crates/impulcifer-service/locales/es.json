@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "Deje el campo vacío para usar headphones.wav de la carpeta de grabación.",
   "hint_room_mic_calibration": "Deje el campo vacío para usar room-mic-calibration (.csv o .txt) de la carpeta de grabación, si existe.",
   "hint_room_target": "Deje el campo vacío para usar room-target (.csv o .txt) de la carpeta de grabación. Si no existe, el objetivo es plano.",
+  "recording_status_recording_speaker": "Grabando {speaker} ({index}/{total})",
   "speaker_state_waiting": "En espera",
   "speaker_state_recording": "Grabando",
   "speaker_state_done": "Grabado",

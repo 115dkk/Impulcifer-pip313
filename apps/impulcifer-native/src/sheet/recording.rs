@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::desk::{JobResult, LogLevel, RecordingResult, Severity, ShareMode};
 use crate::jobs::{self, Job};
 use crate::pages::recorder::check_notes;
-use crate::strings::{t, tf};
+use crate::strings::{parts, t, tf};
 use crate::theme::{self, Colors};
 use crate::widgets::{self, note};
 
@@ -32,7 +32,8 @@ pub fn timing(job: &Job, cx: &App) -> Option<SharedString> {
     Some(tf(cx, "recording_status_recording", &values))
 }
 
-pub fn summary(result: &RecordingResult, cx: &App) -> SharedString {
+/// What was saved, a text for each fact.
+pub fn summary(result: &RecordingResult, cx: &App) -> Vec<SharedString> {
     // It may stand in a subfolder, when the folder already held a recording.
     let path = result.record_path.replace('\\', "/");
     let folder = result.record_dir.replace('\\', "/");
@@ -47,28 +48,33 @@ pub fn summary(result: &RecordingResult, cx: &App) -> SharedString {
     };
     let (output, input) = (side(result.share.output), side(result.share.input));
     let values = [("output", &*output), ("input", &*input)];
-    let opened = tf(cx, "recording_share_mode_opened", &values);
-    let Some(summary) = &result.summary else {
-        let text = tf(
+    let opened = parts(cx, "recording_share_mode_opened", &values);
+    let mut facts = match &result.summary {
+        Some(summary) => {
+            let mut facts = parts(
+                cx,
+                "recording_status_summary",
+                &[
+                    ("file", file),
+                    ("channels", &summary.channels.to_string()),
+                    ("duration", &clock(summary.duration)),
+                    ("peak_db", &format!("{:.1}", summary.peak_db)),
+                    ("active", &summary.active_channels.to_string()),
+                    ("total", &summary.channels.to_string()),
+                ],
+            );
+            // The line above says already that it was saved.
+            facts[0] = file.to_owned().into();
+            facts
+        }
+        None => vec![tf(
             cx,
             "recording_status_summary_unavailable",
             &[("file", file)],
-        );
-        return format!("{text} {opened}").into();
+        )],
     };
-    let text = tf(
-        cx,
-        "recording_status_summary",
-        &[
-            ("file", file),
-            ("channels", &summary.channels.to_string()),
-            ("duration", &clock(summary.duration)),
-            ("peak_db", &format!("{:.1}", summary.peak_db)),
-            ("active", &summary.active_channels.to_string()),
-            ("total", &summary.channels.to_string()),
-        ],
-    );
-    format!("{text} · {opened}").into()
+    facts.extend(opened);
+    facts
 }
 
 /// One tile for each speaker of the sweep: how far it is, and once the recording

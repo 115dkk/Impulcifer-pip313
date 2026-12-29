@@ -437,7 +437,7 @@ fn slot_lines(report: &EqSlotReport, cx: &App) -> Vec<AnyElement> {
             facts.push(tf(cx, "eq_bypassed", &[("count", &count)]));
         }
     }
-    let values = [("file", &**name), ("facts", &facts.join(" · "))];
+    let values = [("file", &**name), ("facts", &facts.join(", "))];
     let mut lines = vec![finding(tf(cx, "eq_uses", &values), cx)];
     if !report.ignored.is_empty() {
         let names = report.ignored.join(", ");

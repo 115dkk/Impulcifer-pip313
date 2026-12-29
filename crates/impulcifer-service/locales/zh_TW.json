@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "留空時會使用錄音資料夾中的 headphones.wav。",
   "hint_room_mic_calibration": "留空時，若錄音資料夾中有 room-mic-calibration（.csv 或 .txt），就會使用該檔案。",
   "hint_room_target": "留空時會使用錄音資料夾中的 room-target（.csv 或 .txt）。沒有該檔案時，目標曲線是平直的。",
+  "recording_status_recording_speaker": "正在錄製 {speaker} ({index}/{total})",
   "speaker_state_waiting": "等待",
   "speaker_state_recording": "錄音中",
   "speaker_state_done": "已錄製",

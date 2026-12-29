@@ -25,6 +25,14 @@ pub fn tf(cx: &App, key: &str, values: &[(&str, &str)]) -> SharedString {
     fill(&t(cx, key), values).into()
 }
 
+/// The facts of a text that puts a middle dot between them, each filled. A value
+/// may hold such a dot itself, so the text is taken apart first.
+pub fn parts(cx: &App, key: &str, values: &[(&str, &str)]) -> Vec<SharedString> {
+    let text = t(cx, key);
+    let parts = text.split(" · ");
+    parts.map(|part| fill(part, values).into()).collect()
+}
+
 /// The text of a label that stands beside its control: the catalogue's labels
 /// end in a colon, made for a form where the field follows on the line.
 pub fn label(cx: &App, key: &str) -> SharedString {

@@ -20,7 +20,7 @@ use crate::pages::recovery::source_name;
 use crate::problem::problem;
 use crate::report::Report;
 use crate::shell::Shell;
-use crate::strings::{t, tf};
+use crate::strings::{parts, t, tf};
 use crate::theme::{self, Colors};
 use crate::widgets::{self, Strip, TabItem, note};
 
@@ -330,7 +330,8 @@ fn ended(shell: &Entity<Shell>, job: &Job, window: &Window, cx: &App) -> Sheet {
     match kind {
         JobKind::Recording => {
             if let Some(result) = recording::result(job) {
-                lines.push(line(recording::summary(result, cx), cx).into_any_element());
+                let facts = recording::summary(result, cx);
+                lines.push(widgets::divided("recorded", &facts, cx));
                 lines.push(recording::speakers(job, cx).into_any_element());
             }
             lines.extend(recording::findings(job, cx));
@@ -432,7 +433,7 @@ fn brir(job: &Job, jobs: &Entity<Jobs>, window: &Window, cx: &App) -> AnyElement
 }
 
 fn restored(result: &RecoveryResult, cx: &App) -> Vec<AnyElement> {
-    let text = tf(
+    let facts = parts(
         cx,
         "recovery_success_summary",
         &[
@@ -448,7 +449,7 @@ fn restored(result: &RecoveryResult, cx: &App) -> Vec<AnyElement> {
         let name = path.strip_prefix(&result.output_dir).unwrap_or(path);
         widgets::code(name.trim_start_matches(['/', '\\']).to_owned(), cx)
     });
-    let mut lines = vec![line(text, cx).into_any_element()];
+    let mut lines = vec![widgets::divided("restored", &facts, cx)];
     if result.created_files.is_empty() {
         return lines;
     }

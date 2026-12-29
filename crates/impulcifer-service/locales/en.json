@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "Leave it empty to use headphones.wav in the recording folder.",
   "hint_room_mic_calibration": "Leave it empty to use room-mic-calibration (.csv or .txt) in the recording folder, if there is one.",
   "hint_room_target": "Leave it empty to use room-target (.csv or .txt) in the recording folder. Without one the target is flat.",
+  "recording_status_recording_speaker": "Now recording {speaker} ({index}/{total})",
   "speaker_state_waiting": "Waiting",
   "speaker_state_recording": "Recording",
   "speaker_state_done": "Recorded",

@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "空欄のままにすると、録音フォルダーの headphones.wav を使います。",
   "hint_room_mic_calibration": "空欄のままにすると、録音フォルダーに room-mic-calibration（.csv または .txt）があればそれを使います。",
   "hint_room_target": "空欄のままにすると、録音フォルダーの room-target（.csv または .txt）を使います。ない場合、ターゲットはフラットです。",
+  "recording_status_recording_speaker": "{speaker} を録音中 ({index}/{total})",
   "speaker_state_waiting": "待機中",
   "speaker_state_recording": "録音中",
   "speaker_state_done": "録音済み",

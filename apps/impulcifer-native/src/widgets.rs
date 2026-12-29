@@ -684,6 +684,37 @@ pub fn facts(facts: impl IntoIterator<Item = Div>) -> Div {
         .children(facts)
 }
 
+/// Short facts one after the other, with a thin rule between two of them.
+pub fn divided(id: &'static str, parts: &[SharedString], cx: &App) -> AnyElement {
+    const RULE: Pixels = px(1.0);
+    const APART: Pixels = px(10.0);
+    let c = Colors::get(cx);
+    let items = parts.iter().map(|part| {
+        h_flex()
+            .max_w_full()
+            .gap(APART)
+            .child(div().flex_none().w(RULE).h(px(12.0)).bg(c.field_line))
+            .child(div().min_w_0().child(part.clone()))
+    });
+    // The rule before the first fact of every line falls outside and is cut off.
+    let items = h_flex()
+        .flex_wrap()
+        .ml(-(RULE + APART))
+        .gap_x(APART)
+        .children(items);
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(SharedString::from(parts.join(", ")))
+        .w_full()
+        .overflow_hidden()
+        .text_size(theme::TEXT_UI)
+        .line_height(px(20.0))
+        .text_color(c.text_soft)
+        .child(items)
+        .into_any_element()
+}
+
 #[derive(Clone)]
 pub struct Cell {
     pub text: SharedString,

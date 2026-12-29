@@ -21,7 +21,7 @@ use crate::desk::{
 use crate::form::{Choice, Say, enter, number, on_typing, text_input, typed, whole};
 use crate::jobs::{self, JobNews, Jobs};
 use crate::problem::{Sentence, Trouble};
-use crate::strings::{label, label_and_unit, t, tf};
+use crate::strings::{label, label_and_unit, parts, t, tf};
 use crate::theme;
 use crate::widgets::{self, CHOICE_WIDTH, Help, Label, Pick, field, found_row, note, row, rows};
 
@@ -1146,7 +1146,7 @@ fn played(source: &RecordingSource, cx: &App) -> SharedString {
             .unwrap_or(path)
             .to_owned()
             .into(),
-        RecordingSource::Sweep(sweep) => tf(
+        RecordingSource::Sweep(sweep) => parts(
             cx,
             "label_sweep_generated_summary",
             &[
@@ -1155,7 +1155,9 @@ fn played(source: &RecordingSource, cx: &App) -> SharedString {
                 ("fs", &sweep.fs.to_string()),
                 ("duration", &sweep.duration.to_string()),
             ],
-        ),
+        )
+        .join(" | ")
+        .into(),
     }
 }
 

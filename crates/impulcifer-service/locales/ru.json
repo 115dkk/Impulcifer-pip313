@@ -634,6 +634,7 @@
   "hint_headphone_file_blank": "Оставьте поле пустым, чтобы использовать headphones.wav из папки с записями.",
   "hint_room_mic_calibration": "Оставьте поле пустым, чтобы использовать room-mic-calibration (.csv или .txt) из папки с записями, если он там есть.",
   "hint_room_target": "Оставьте поле пустым, чтобы использовать room-target (.csv или .txt) из папки с записями. Если файла нет, целевая кривая ровная.",
+  "recording_status_recording_speaker": "Записывается {speaker} ({index}/{total})",
   "speaker_state_waiting": "Ожидание",
   "speaker_state_recording": "Запись",
   "speaker_state_done": "Записано",
