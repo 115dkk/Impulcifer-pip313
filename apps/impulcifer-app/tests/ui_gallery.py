@@ -409,7 +409,7 @@ def open_page(browser, skin, theme, language, scenario):
     page.goto((ROOT / "apps/impulcifer-app/ui/index.html").as_uri())
     page.wait_for_function("document.querySelector('#info-system').childElementCount > 0")
     page.evaluate("document.fonts.ready")
-    assert page.locator("#sf-frontend").count() == 0
+    assert page.locator("#sf-frontend").input_value() == "webview"
     assert page.locator("#view-settings .card").count() == 2
     assert page.locator("#rf-host-api-row").get_attribute("hidden") is not None
     assert "auto" in page.locator("#rf-share-mode option").evaluate_all("nodes => nodes.map(n => n.value)")
@@ -2308,6 +2308,25 @@ def test_signal_take(page):
     return page.locator("#bf-ts-warning").inner_text()
 
 
+def frontend_checks(browser):
+    """ADR 0023: choosing the next start's screen, and the note after a native start without a window."""
+    context, page, errors = open_page(browser, "studio", "dark", "en", "idle")
+    navigate(page, "settings")
+    page.locator("#sf-frontend").select_option("native")
+    page.wait_for_function("galleryCalls.some(c => c.method === 'set_frontend' && c.args[0] === 'native')")
+    assert page.locator("#ask-modal").is_hidden()
+    page.evaluate("window.__impulciferNativeFailed = true; readySettings({ui: {first_run: false}})")
+    assert page.locator("#ask-modal").is_visible() and page.locator("#ask-modal-cancel").is_hidden()
+    assert page.locator("#ask-modal-message").inner_text() == page.evaluate("state.strings.message_native_failed")
+    page.keyboard.press("Enter")
+    assert page.locator("#ask-modal").is_hidden()
+    # 2.x saved this for CustomTkinter; it opens this screen.
+    page.evaluate("bootSettings({ui: {languages: [], theme: 'dark', skin: 'studio', frontend: 'ctk'}})")
+    assert page.locator("#sf-frontend").input_value() == "webview"
+    assert not errors, errors
+    context.close()
+
+
 def test_signal_checks(browser):
     """A test signal file the recordings were not made with: the note under the
     file field names the recordings that hold another sweep and their sweep
@@ -3612,6 +3631,7 @@ def render_gallery(output):
         brir_recording_checks(browser)
         brir_recording_error_checks(browser)
         headphone_file_checks(browser)
+        frontend_checks(browser)
         vbass_checks(browser)
         test_signal_checks(browser)
         tooltip_checks(browser)

@@ -398,6 +398,8 @@ interface AppState {
 }
 interface Window {
   pywebview?: { api: IpcApi };
+  /* Set by the desktop shell when the last native start showed no window (ADR 0023). */
+  __impulciferNativeFailed?: boolean;
   /* app.onBackButtonPress exists on Android: while a handler is registered the system's own
      back action (leave the app) does not run; unregister gives it back. */
   __TAURI__?: {
