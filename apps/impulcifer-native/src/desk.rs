@@ -17,19 +17,19 @@ use serde_json::{Map, Value, json};
 use crate::strings::Words;
 
 pub use impulcifer_service::operations::{
-    AudioDevice, AudioDevices, Bootstrap, BrirRequest, ChannelOrder, CheckResult, Confirmation,
-    DetectedSweep, EarSide, EqChannels, EqChoice, EqChoices, EqCurves, EqFeed, EqFormat,
-    EqInspection, EqSlot, EqSlotReport, EqSource, ExternalFormat, Frontend, JobEventData,
-    JobResult, JobUpdate, JobView, LogLevel, LogLine, MeasuredResponse, Measurement,
-    MeasurementFile, Mode, Preferences, ProjectLink, Purpose, RecorderProgressEvent,
-    RecordingInspection, RecordingOptions, RecordingResult, RecordingSource, RecoveryOptions,
-    RecoveryPlan, RecoveryResult, ReferenceMeasurement, ServiceError, ServiceErrorCode, Severity,
-    Skin, SweepLayout, SweepLocations, SweepSpec, SystemInfo, TestSignalCheck, TestSignalVerdict,
-    Theme as ThemeChoice, UpdateInfo, UpdateRequest,
+    Alignment, AudioDevice, AudioDevices, Bootstrap, BrirRequest, ChannelOrder, CheckResult,
+    Confirmation, DetectedSweep, EarSide, EqChannels, EqChoice, EqChoices, EqCurves, EqFeed,
+    EqFormat, EqInspection, EqSlot, EqSlotReport, EqSource, ExternalFormat, Frontend,
+    HeadphoneAverage, JobEventData, JobResult, JobUpdate, JobView, LogLevel, LogLine, LowEnd,
+    MeasuredResponse, Measurement, MeasurementFile, Mode, Preferences, ProjectLink, Purpose,
+    RecorderProgressEvent, RecordingInspection, RecordingOptions, RecordingResult, RecordingSource,
+    RecoveryOptions, RecoveryPlan, RecoveryResult, ReferenceMeasurement, ServiceError,
+    ServiceErrorCode, Severity, Skin, SweepLayout, SweepLocations, SweepSpec, SystemInfo,
+    TestSignalCheck, TestSignalVerdict, Theme as ThemeChoice, UpdateInfo, UpdateRequest,
 };
 pub use impulcifer_service::settings::LANGUAGES;
 pub use impulcifer_service::update::install_kind::InstallKind;
-pub use impulcifer_types::audio::{ShareMode, SharePreference};
+pub use impulcifer_types::audio::{CancelToken, ShareMode, SharePreference};
 pub use impulcifer_types::config::{DecaySpec, ProcessingConfig};
 /// The speakers of the common layouts, which a decay of their own is offered for.
 pub use impulcifer_types::constants::SPEAKER_NAMES_2X as DECAY_SPEAKERS;
@@ -207,8 +207,15 @@ impl Desk {
         })
     }
 
-    pub fn start_recording(&self, request: RecordingOptions, cx: &App) -> Request<JobView> {
-        self.ask(cx, move |operations| operations.start_recording(request))
+    pub fn start_recording(
+        &self,
+        request: RecordingOptions,
+        withdrawn: CancelToken,
+        cx: &App,
+    ) -> Request<JobView> {
+        self.ask(cx, move |operations| {
+            operations.start_recording(request, &withdrawn)
+        })
     }
 
     pub fn generate_sweep_set(&self, dir: String, cx: &App) -> Request<Vec<PathBuf>> {
@@ -217,8 +224,15 @@ impl Desk {
 
     // ---- Processing
 
-    pub fn start_brir(&self, request: BrirRequest, cx: &App) -> Request<JobView> {
-        self.ask(cx, move |operations| operations.start_brir(request))
+    pub fn start_brir(
+        &self,
+        request: BrirRequest,
+        withdrawn: CancelToken,
+        cx: &App,
+    ) -> Request<JobView> {
+        self.ask(cx, move |operations| {
+            operations.start_brir(request, &withdrawn)
+        })
     }
 
     pub fn detect_sweep(&self, dir: String, cx: &App) -> Request<DetectedSweep> {
@@ -279,10 +293,11 @@ impl Desk {
         &self,
         dir: String,
         options: RecoveryOptions,
+        withdrawn: CancelToken,
         cx: &App,
     ) -> Request<JobView> {
         self.ask(cx, move |operations| {
-            operations.start_output_recovery(&dir, options)
+            operations.start_output_recovery(&dir, options, &withdrawn)
         })
     }
 
@@ -342,8 +357,15 @@ impl Desk {
         self.ask(cx, Operations::check_for_updates)
     }
 
-    pub fn start_update(&self, request: UpdateRequest, cx: &App) -> Request<JobView> {
-        self.ask(cx, move |operations| operations.start_update(request))
+    pub fn start_update(
+        &self,
+        request: UpdateRequest,
+        withdrawn: CancelToken,
+        cx: &App,
+    ) -> Request<JobView> {
+        self.ask(cx, move |operations| {
+            operations.start_update(request, &withdrawn)
+        })
     }
 
     pub fn apply_update(&self, cx: &App) -> Request<()> {
@@ -367,13 +389,14 @@ fn language(operations: &Operations) -> Language {
     }
 }
 
-/// A request on its way. Its answer comes only through a [`Latest`].
+/// A request on its way.
 #[must_use = "a request that nobody waits for is given up"]
 pub struct Request<T>(Task<Answer<T>>);
 
 impl<T: 'static> Request<T> {
-    /// For the one question asked before there is a window.
-    pub fn first_answer(self) -> Task<Answer<T>> {
+    /// For an answer that matters whatever is asked after it. All others come
+    /// through a [`Latest`].
+    pub fn answer(self) -> Task<Answer<T>> {
         self.0
     }
 
@@ -468,8 +491,8 @@ impl<Q, A> Default for Check<Q, A> {
 }
 
 impl<Q: Clone + PartialEq + 'static, A: 'static> Check<Q, A> {
-    /// Returns whether the question is another one than before. `None` asks
-    /// nothing. `mine` finds this check in the view when the answer comes.
+    /// Asks, if the question is another one than before. `None` asks nothing.
+    /// `mine` finds this check in the view when the answer comes.
     pub fn follow<V: 'static>(
         &mut self,
         question: Option<Q>,
@@ -477,15 +500,15 @@ impl<Q: Clone + PartialEq + 'static, A: 'static> Check<Q, A> {
         cx: &mut Context<V>,
         ask: impl FnOnce(&V, Q, &App) -> Request<A> + 'static,
         mine: impl FnOnce(&mut V) -> &mut Self + 'static,
-    ) -> bool {
+    ) {
         if self.asked == question {
-            return false;
+            return;
         }
         self.asked = question.clone();
         self.answer = None;
         let Some(question) = question else {
             self.waiting.give_up();
-            return true;
+            return;
         };
         self.waiting.ask_soon(
             window,
@@ -493,11 +516,20 @@ impl<Q: Clone + PartialEq + 'static, A: 'static> Check<Q, A> {
             move |view, cx| Some(ask(view, question, cx)),
             move |view, answer, _, _| mine(view).answer = Some(answer),
         );
-        true
     }
 
     pub fn is_asked(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// The question with its answer, if that was not a refusal.
+    pub fn settled(&self) -> Option<(&Q, &A)> {
+        Some((self.asked.as_ref()?, self.found()?))
+    }
+
+    /// What the question was about has changed: it is asked again next time.
+    pub fn forget(&mut self) {
+        *self = Self::default();
     }
 
     #[cfg(test)]

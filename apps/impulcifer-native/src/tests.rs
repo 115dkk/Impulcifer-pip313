@@ -21,7 +21,7 @@ use impulcifer_service::ImpulciferService;
 use impulcifer_service::settings::{LANGUAGES, catalog, default_path, saved_language};
 use tempfile::TempDir;
 
-use crate::desk::{Desk, JobKind, JobStatus, Skin, ThemeChoice};
+use crate::desk::{Desk, JobKind, JobResult, JobStatus, Skin, ThemeChoice};
 use crate::options;
 use crate::pages::Page;
 use crate::shell::Shell;
@@ -39,6 +39,8 @@ struct Screen<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
+    /// The jobs of the service.
+    registry: JobRegistry,
     /// Settings and recordings of this screen.
     home: TempDir,
 }
@@ -55,12 +57,14 @@ impl<'a> Screen<'a> {
             crate::set_up(cx);
             cx.set_reduce_motion(true);
         });
+        let registry = JobRegistry::new();
+        let jobs = registry.clone();
         let (desk, errands) = Desk::over(|host| {
             ImpulciferService::with_dependencies(
                 host,
                 settings,
                 Box::new(devices),
-                JobRegistry::new(),
+                jobs,
                 root().join("data"),
             )
         });
@@ -78,6 +82,7 @@ impl<'a> Screen<'a> {
             cx,
             window: window.into(),
             shell: shell.unwrap(),
+            registry,
             home,
         }
     }
@@ -103,7 +108,30 @@ impl<'a> Screen<'a> {
 
     /// Presses a control, and lets what it asks for come back.
     fn click(&mut self, id: &'static str) {
+        self.press(id);
+        self.cx.run_until_parked();
+    }
+
+    /// Presses a control. What it asks for stays under way, as if the service
+    /// took its time.
+    fn press(&mut self, id: &'static str) {
         self.with(|_, window, cx| window.click(id, cx));
+    }
+
+    /// Closes the window as its button does; false when it stays open.
+    fn close(&mut self) -> bool {
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_close()
+    }
+
+    fn busy(&mut self) -> Option<JobKind> {
+        self.read(|shell, cx| shell.jobs().read(cx).busy_with())
+    }
+
+    /// Lets what is asked after a pause in typing come back.
+    fn pause(&mut self) {
+        let pause = Duration::from_millis(300);
+        self.cx.executor().advance_clock(pause);
         self.cx.run_until_parked();
     }
 
@@ -277,19 +305,111 @@ async fn closing_the_window_during_a_job_asks_first(cx: &mut TestAppContext) {
     screen.click("confirm");
     screen.wait_for_job(JobStatus::Running);
 
-    let close = |screen: &mut Screen| {
-        let mut window = VisualTestContext::from_window(screen.window, screen.cx);
-        window.simulate_close()
-    };
-    assert!(!close(&mut screen));
+    assert!(!screen.close());
     screen.cx.run_until_parked();
     screen.click("cancel");
     assert_eq!(screen.job(), Some((JobKind::Recording, JobStatus::Running)));
 
-    assert!(!close(&mut screen));
+    // The menu of macOS asks too, whatever has the focus.
+    screen.with(|_, window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.open_dialog(cx, |dialog, _, _| dialog.title("Another dialog"));
+    });
+    screen.cx.run_until_parked();
+    assert!(!screen.shows("confirm"));
+    screen.cx.dispatch_action(screen.window, crate::shell::Quit);
     screen.cx.run_until_parked();
     screen.click("confirm");
     screen.wait_for_job(JobStatus::Cancelled);
+}
+
+/// Listing the devices can take long, and a start waits for it. Here nothing of
+/// the service runs until the test lets it.
+#[gpui_kit::test]
+async fn a_start_can_be_withdrawn_from_the_press_on(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    screen.ask_to_record();
+    screen.press("confirm");
+    assert_eq!(screen.busy(), Some(JobKind::Recording));
+    assert!(!screen.close(), "closed without asking");
+    screen.press("cancel");
+    screen.press("cancel-job");
+    assert_eq!(screen.busy(), None);
+    screen.cx.run_until_parked();
+    assert_eq!(screen.job(), None);
+    assert!(screen.registry.active().is_none());
+
+    // One that had begun when it was withdrawn is stopped at once.
+    screen.click("record");
+    screen.press("confirm");
+    while screen.registry.active().is_none() {
+        assert!(screen.cx.executor().tick());
+    }
+    assert_eq!(screen.job(), None);
+    screen.press("cancel-job");
+    screen.wait_for_job(JobStatus::Cancelled);
+}
+
+/// Neither an update nor a recovery can be cancelled. The app says so, waits for
+/// it to end, and does not when it is closed once more.
+#[gpui_kit::test]
+async fn closing_waits_for_a_job_that_cannot_be_stopped(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let job = screen.registry.start(JobKind::Update, false, move |_| {
+        let _ = finished.recv();
+        Ok(serde_json::Value::Null)
+    });
+    let job = job.unwrap();
+    screen.with(|shell, _, cx| {
+        let jobs = shell.read(cx).jobs().clone();
+        jobs.update(cx, |jobs, cx| jobs.follow(job.into(), cx));
+    });
+    assert!(!screen.shows("cancel-job"));
+    assert!(!screen.close());
+    screen.cx.run_until_parked();
+    assert!(!screen.read(|shell, _| shell.is_closing()));
+    screen.click("confirm");
+    assert!(screen.read(|shell, _| shell.is_closing()));
+    assert_eq!(screen.job(), Some((JobKind::Update, JobStatus::Running)));
+    assert!(screen.close(), "waits although it was closed once more");
+    finish.send(()).unwrap();
+    screen.wait_for_job(JobStatus::Succeeded);
+}
+
+/// What is restored is what stands on the page as missing, never what was missing
+/// for another folder or with other options.
+#[gpui_kit::test]
+async fn only_the_plan_of_now_can_be_restored(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let tracks = impulcifer_types::constants::HEXADECAGONAL_TRACK_ORDER;
+    let tracks = tracks.iter().map(|name| {
+        let mut response = vec![0.0; 4800];
+        response[100] = if name.starts_with("F") { 0.5 } else { 0.0 };
+        response
+    });
+    let tracks: Vec<_> = tracks.collect();
+    impulcifer_io::write_wav(&folder.path().join("hrir.wav"), 48_000, &tracks, 32).unwrap();
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    screen.go(Page::Recovery);
+    let field = screen.read(|shell, cx| shell.recovery().read(cx).folder().clone());
+    screen.type_into(&field, folder.path().to_str().unwrap());
+    screen.pause();
+    screen.press("include-hangloose");
+    screen.press("restore");
+    assert_eq!(screen.busy(), None);
+    screen.pause();
+    screen.click("restore");
+    screen.wait_for_job(JobStatus::Succeeded);
+    let result = screen.read(|shell, cx| shell.job(cx).unwrap().view.result.clone());
+    let Some(JobResult::OutputRecovery(result)) = result else {
+        panic!("no recovery")
+    };
+    let created = result.created_files;
+    assert!(
+        created.iter().any(|file| file.contains("Hangloose")),
+        "{created:?}"
+    );
 }
 
 fn demo() -> TempDir {
@@ -338,6 +458,8 @@ async fn an_untouched_brir_page_writes_the_files_of_the_cli(cx: &mut TestAppCont
     screen.put(&[("dir_path", here.path().to_str().unwrap())]);
     screen.click("generate-brir");
     screen.wait_for_job(JobStatus::Succeeded);
+    // Its report comes first, the log is one press away.
+    assert!(screen.shows("job-report"));
     let lines = screen.read(|shell, cx| shell.job(cx).unwrap().lines.len());
     screen.click("copy-log");
     let log = screen.cx.read_from_clipboard().unwrap().text().unwrap();
@@ -377,11 +499,7 @@ async fn the_target_of_a_recording_follows_the_folder_that_was_picked(cx: &mut T
         .cx
         .simulate_path_prompt_response(|_| Some(vec![second]));
     screen.cx.run_until_parked();
-    screen
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    screen.cx.run_until_parked();
+    screen.pause();
     let landing = screen.read(|shell, cx| {
         let page = shell.recorder().read(cx);
         page.landing().map(str::to_owned)

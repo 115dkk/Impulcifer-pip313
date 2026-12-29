@@ -737,5 +737,19 @@
   "sweep_channels_names": "In Klammern stehen die Namen des Formats.",
   "about_room_tuning": "Korrigiert jeden Lautsprecher so, wie es ein Raumkorrekturprozessor getan hätte: den Bass im Detail, den Gesamtklang, Pegel und Zeit. Benötigt Raummessungen an beiden Ohrpositionen. Die Ausgabe beginnt um die Tuning-Verzögerung später.",
   "about_room_tuning2": "Wendet die Raumkorrektur von SECS 2 (Speaker Gallery) auf jeden Lautsprecher an: ein parametrischer EQ und ein Filter korrigieren den Bassfrequenzgang und einen Teil des Zeitverhaltens der Bässe im Raum. Benötigt Raummessungen an beiden Ohrpositionen. Die Ausgabe beginnt um die Latenz des Filters später.",
-  "headphones_vary": "Die Kopfhöreraufnahmen weichen in diesen Bereichen um 6 dB oder mehr voneinander ab: {bands}. Weitere Aufnahmen machen den Mittelwert stabiler."
+  "headphones_vary": "Die Kopfhöreraufnahmen weichen in diesen Bereichen um 6 dB oder mehr voneinander ab: {bands}. Weitere Aufnahmen machen den Mittelwert stabiler.",
+  "job_starting": "Wird gestartet…",
+  "job_report": "Bericht",
+  "closing_after_job": "Impulcifer wird beendet, sobald dieser Vorgang abgeschlossen ist.",
+  "close_waiting_body": "Dieser Vorgang kann nicht sicher abgebrochen werden: {job}. Impulcifer wird beendet, sobald er abgeschlossen ist. Wenn Sie das Fenster vorher noch einmal schließen, wird Impulcifer sofort beendet und das Ergebnis nicht fertiggestellt.",
+  "close_waiting_confirm": "Nach Abschluss beenden",
+  "report_balance_left": "Im fertigen BRIR ist das linke Ohr etwa {db} dB lauter als das rechte. Die Mikrofone waren bei der Lautsprecher- und bei der Kopfhöreraufnahme vermutlich an unterschiedlichen Eingängen angeschlossen.",
+  "report_balance_right": "Im fertigen BRIR ist das rechte Ohr etwa {db} dB lauter als das linke. Die Mikrofone waren bei der Lautsprecher- und bei der Kopfhöreraufnahme vermutlich an unterschiedlichen Eingängen angeschlossen.",
+  "report_balance_fix": "Nehmen Sie die Kopfhörer erneut auf, mit jedem Mikrofon am selben Eingang wie bei den Lautsprechern, oder gleichen Sie die Pegel mit „{setting}“ an.",
+  "report_inputs_left": "Unter 120 Hz hat das linke Mikrofon etwa {db} dB mehr aufgenommen als das rechte. Bässe erreichen beide Ohren gleich laut, also unterscheiden sich die Mikrofone oder die Verstärkung ihrer Eingänge.",
+  "report_inputs_right": "Unter 120 Hz hat das rechte Mikrofon etwa {db} dB mehr aufgenommen als das linke. Bässe erreichen beide Ohren gleich laut, also unterscheiden sich die Mikrofone oder die Verstärkung ihrer Eingänge.",
+  "report_inputs_fix": "Eine Kopfhöreraufnahme mit denselben Mikrofonen an denselben Eingängen gleicht das aus.",
+  "report_head_turned": "Der Kopf war bei der Lautsprecheraufnahme gedreht ({yaw}). Deshalb erreichen die Lautsprecher links und rechts die Ohren nicht gleich.",
+  "report_head_turned_fix": "Mit „{choice}“ bei „{setting}“ werden beide Seiten gleich.",
+  "report_nothing": "In dieser Messung wurde nichts gefunden, worum Sie sich kümmern müssten."
 }

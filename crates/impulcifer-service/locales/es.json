@@ -737,5 +737,19 @@
   "sweep_channels_names": "Los nombres entre paréntesis son los del formato.",
   "about_room_tuning": "Corrige cada altavoz como lo habría hecho un procesador de corrección de sala: los graves en detalle, el tono general, los niveles y los tiempos. Necesita mediciones de sala en la posición de ambos oídos. La salida empieza más tarde según el retardo de ajuste.",
   "about_room_tuning2": "Aplica a cada altavoz la corrección de sala de SECS 2 (Speaker Gallery): un EQ paramétrico y un filtro que corrigen la respuesta en graves y parte de los tiempos de los graves de la sala. Necesita mediciones de sala en la posición de ambos oídos. La salida empieza más tarde según la latencia del filtro.",
-  "headphones_vary": "Las grabaciones de los auriculares difieren en 6 dB o más en estas bandas: {bands}. Con más grabaciones, el promedio es más estable."
+  "headphones_vary": "Las grabaciones de los auriculares difieren en 6 dB o más en estas bandas: {bands}. Con más grabaciones, el promedio es más estable.",
+  "job_starting": "Iniciando…",
+  "job_report": "Informe",
+  "closing_after_job": "Impulcifer se cerrará cuando termine esta tarea.",
+  "close_waiting_body": "Esta tarea no se puede detener de forma segura: {job}. Impulcifer se cerrará en cuanto termine. Si vuelve a cerrar la ventana antes, Impulcifer se cierra de inmediato y el resultado queda sin terminar.",
+  "close_waiting_confirm": "Cerrar cuando termine",
+  "report_balance_left": "En el BRIR terminado, el oído izquierdo sonará unos {db} dB más fuerte que el derecho. Probablemente los micrófonos estaban conectados a entradas distintas en la grabación de los altavoces y en la de los auriculares.",
+  "report_balance_right": "En el BRIR terminado, el oído derecho sonará unos {db} dB más fuerte que el izquierdo. Probablemente los micrófonos estaban conectados a entradas distintas en la grabación de los altavoces y en la de los auriculares.",
+  "report_balance_fix": "Vuelva a grabar los auriculares con cada micrófono en la misma entrada que para los altavoces, o corrija los niveles con «{setting}».",
+  "report_inputs_left": "Por debajo de 120 Hz, el micrófono izquierdo ha grabado unos {db} dB más que el derecho. Los graves llegan igual de fuertes a ambos oídos, así que los micrófonos o la ganancia de sus entradas son distintos.",
+  "report_inputs_right": "Por debajo de 120 Hz, el micrófono derecho ha grabado unos {db} dB más que el izquierdo. Los graves llegan igual de fuertes a ambos oídos, así que los micrófonos o la ganancia de sus entradas son distintos.",
+  "report_inputs_fix": "Una grabación de los auriculares con los mismos micrófonos en las mismas entradas lo compensa.",
+  "report_head_turned": "La cabeza estaba girada durante la grabación de los altavoces ({yaw}), así que los altavoces de la izquierda y los de la derecha no llegan igual a los oídos.",
+  "report_head_turned_fix": "Con «{setting}» en «{choice}», ambos lados quedan iguales.",
+  "report_nothing": "En esta medición no hay nada que requiera su atención."
 }

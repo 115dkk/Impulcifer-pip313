@@ -184,3 +184,9 @@ pub fn number(text: &str) -> Option<f64> {
     };
     text.parse().ok().filter(|number: &f64| number.is_finite())
 }
+
+/// The same for a field of whole numbers: what stands behind the point is
+/// dropped, as the Tauri screen does.
+pub fn whole(text: &str) -> Option<f64> {
+    number(text).map(f64::trunc)
+}

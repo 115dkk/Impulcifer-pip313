@@ -45,7 +45,7 @@ pub fn stable(
         .pl(corner())
         .gap(theme::SPACE_3)
         .bg(c.band)
-        .child(logo(px(32.0), cx))
+        .child(logo(px(32.0), window, cx))
         .child(
             v_flex()
                 .min_w_0()
@@ -144,7 +144,7 @@ pub fn studio(
         .px(theme::SPACE_3)
         .pb(theme::SPACE_4)
         .gap(px(10.0))
-        .child(logo(px(28.0), cx))
+        .child(logo(px(28.0), window, cx))
         .child(
             v_flex()
                 .child(heading("Impulcifer".into()))

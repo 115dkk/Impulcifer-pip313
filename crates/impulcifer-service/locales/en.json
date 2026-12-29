@@ -737,5 +737,19 @@
   "sweep_channels_names": "The names in brackets are those of the format.",
   "about_room_tuning": "Corrects each speaker the way a room correction processor would have: bass in detail, the overall tone, levels and timing. Needs room measurements at both ear positions. The output starts later by the tuning delay.",
   "about_room_tuning2": "Applies the room correction of SECS 2 (Speaker Gallery) to each speaker: a parametric EQ and a filter that correct the bass response and part of the room's bass timing. Needs room measurements at both ear positions. The output starts later by the filter's latency.",
-  "headphones_vary": "The headphone recordings differ by 6 dB or more in these bands: {bands}. More recordings make the average steadier."
+  "headphones_vary": "The headphone recordings differ by 6 dB or more in these bands: {bands}. More recordings make the average steadier.",
+  "job_starting": "Starting…",
+  "job_report": "Report",
+  "closing_after_job": "Impulcifer closes when this job has ended.",
+  "close_waiting_body": "This job cannot be stopped safely: {job}. Impulcifer closes as soon as it has ended. If you close the window again before that, Impulcifer closes at once and the result is not finished.",
+  "close_waiting_confirm": "Close when it has ended",
+  "report_balance_left": "In the finished BRIR the left ear will be about {db} dB louder than the right one. The microphones were probably connected to different inputs in the speaker recording and in the headphone recording.",
+  "report_balance_right": "In the finished BRIR the right ear will be about {db} dB louder than the left one. The microphones were probably connected to different inputs in the speaker recording and in the headphone recording.",
+  "report_balance_fix": "Record the headphones again with each microphone on the same input as for the speakers, or correct the levels with “{setting}”.",
+  "report_inputs_left": "Below 120 Hz the left microphone recorded about {db} dB more than the right one. Bass reaches both ears equally loud, so the microphones or the gains of their inputs differ.",
+  "report_inputs_right": "Below 120 Hz the right microphone recorded about {db} dB more than the left one. Bass reaches both ears equally loud, so the microphones or the gains of their inputs differ.",
+  "report_inputs_fix": "A headphone recording made with the same microphones on the same inputs evens this out.",
+  "report_head_turned": "The head was turned during the speaker recording ({yaw}), so the speakers on the left and on the right do not reach the ears alike.",
+  "report_head_turned_fix": "“{setting}” set to “{choice}” makes both sides alike.",
+  "report_nothing": "Nothing in this measurement needs your attention."
 }

@@ -65,12 +65,12 @@ EXCLUDE = (
 # 3.x: inputs of the Tauri apps and the PyO3 wheels. The service compiles the
 # 2.x translation catalogue in, the app and the wheel bundle the sweeps and
 # Harman targets, and the Windows package is made by pack_velopack.ps1. The
-# native screen (ADR 0024) links vendor/ and embeds two fonts.
+# native screen (ADR 0024) links vendor/ and embeds the code font.
 SHIP_3X = (
     "crates/*", "apps/*", "vendor/*", ".cargo/*", "Cargo.toml", "Cargo.lock",
     "rust-toolchain.toml",
     "i18n/locales/*", "data/sweep*", "data/harman*",
-    "font/PretendardVariable.ttf", "font/JetBrainsMono[[]wght].ttf",
+    "font/JetBrainsMono[[]wght].ttf",
     "build_scripts/pack_velopack.ps1",
 )
 # ...minus what inside them does not ship: tests, benches, docs and the

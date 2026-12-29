@@ -737,5 +737,19 @@
   "sweep_channels_names": "括号内为该格式使用的名称。",
   "about_room_tuning": "按房间校正处理器的方式校正每个扬声器：精细校正低频，其上只调整整体音色，并对齐电平和时间。需要双耳位置的房间测量。输出会延后调谐延迟的时间开始。",
   "about_room_tuning2": "对每个扬声器应用 SECS 2（Speaker Gallery）的房间校正：用参数均衡器和滤波器校正低频响应以及房间低频时间响应的一部分。需要双耳位置的房间测量。输出会延后滤波器延迟的时间开始。",
-  "headphones_vary": "各次耳机录音在以下频段相差 6 dB 或更多：{bands}。增加录音可使平均值更稳定。"
+  "headphones_vary": "各次耳机录音在以下频段相差 6 dB 或更多：{bands}。增加录音可使平均值更稳定。",
+  "job_starting": "正在启动…",
+  "job_report": "报告",
+  "closing_after_job": "此任务结束后，Impulcifer 将关闭。",
+  "close_waiting_body": "此任务无法安全停止：{job}。任务结束后，Impulcifer 会立即关闭。如果在此之前再次关闭窗口，Impulcifer 会马上关闭，结果也不会完成。",
+  "close_waiting_confirm": "结束后关闭",
+  "report_balance_left": "在完成的 BRIR 中，左耳会比右耳大约响 {db} dB。录制扬声器和录制耳机时，麦克风可能连接到了不同的输入。",
+  "report_balance_right": "在完成的 BRIR 中，右耳会比左耳大约响 {db} dB。录制扬声器和录制耳机时，麦克风可能连接到了不同的输入。",
+  "report_balance_fix": "请将每个麦克风接到录制扬声器时使用的同一输入，重新录制耳机，或用“{setting}”校正电平。",
+  "report_inputs_left": "在 120 Hz 以下，左麦克风录到的声音比右麦克风大约响 {db} dB。低频到达双耳的响度相同，因此两个麦克风的灵敏度或输入增益不同。",
+  "report_inputs_right": "在 120 Hz 以下，右麦克风录到的声音比左麦克风大约响 {db} dB。低频到达双耳的响度相同，因此两个麦克风的灵敏度或输入增益不同。",
+  "report_inputs_fix": "使用相同麦克风和相同输入录制的耳机录音可以抵消这一差异。",
+  "report_head_turned": "录制扬声器时头部没有正对前方（{yaw}），因此左侧和右侧扬声器到达双耳的时间差不同。",
+  "report_head_turned_fix": "将“{setting}”设为“{choice}”，可使两侧一致。",
+  "report_nothing": "本次测量没有需要您处理的问题。"
 }

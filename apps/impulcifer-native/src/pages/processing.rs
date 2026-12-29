@@ -56,8 +56,10 @@ struct Take {
 #[derive(Default)]
 struct Measured {
     check: Check<String, MeasurementFile>,
-    /// None as long as the service's own assignment stands.
-    own: Option<Assigned>,
+    /// What the person assigned, and in which file. It holds whenever the file
+    /// that is read is that one, however often the file was put away meanwhile.
+    /// Without it the service's own assignment stands.
+    own: Option<(MeasurementFile, Assigned)>,
 }
 
 pub struct Processing {
@@ -80,7 +82,6 @@ pub struct Processing {
     signal: Check<(String, TestSignalCheck), TestSignalVerdict>,
     eq: Check<(String, EqChoices), EqInspection>,
 
-    starting: Latest,
     refused: Option<Trouble>,
     _subscriptions: Vec<Subscription>,
 }
@@ -148,7 +149,6 @@ impl Processing {
             recording: Check::default(),
             signal: Check::default(),
             eq: Check::default(),
-            starting: Latest::default(),
             refused: None,
             _subscriptions: vec![cx.observe(&jobs, |_, _, cx| cx.notify())],
             jobs,
@@ -284,8 +284,25 @@ impl Processing {
     fn assigned(&self, purpose: Purpose) -> Option<(&MeasurementFile, Assigned)> {
         let measured = self.measured(purpose);
         let file = measured.check.found()?;
-        let assigned = measured.own.clone();
-        Some((file, assigned.unwrap_or_else(|| Assigned::automatic(file))))
+        let own = measured.own.as_ref().filter(|(of, _)| of == file);
+        let assigned = match own {
+            Some((_, assigned)) => assigned.clone(),
+            None => Assigned::automatic(file),
+        };
+        Some((file, assigned))
+    }
+
+    /// Takes over what the person assigned in `file`.
+    pub fn assign(
+        &mut self,
+        file: MeasurementFile,
+        assigned: Assigned,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let purpose = file.purpose;
+        self.measured_mut(purpose).own = Some((file, assigned));
+        self.changed(window, cx);
     }
 
     /// Enters a value for the person, written as the option table writes it.
@@ -433,17 +450,13 @@ impl Processing {
             |page| &mut page.signal,
         );
         for (purpose, file) in files {
-            let measured = self.measured_mut(purpose);
-            let another = measured.check.follow(
+            self.measured_mut(purpose).check.follow(
                 file,
                 window,
                 cx,
                 move |page: &Self, path, cx| page.desk.inspect_measurement_file(path, purpose, cx),
                 move |page| &mut page.measured_mut(purpose).check,
             );
-            if another {
-                measured.own = None;
-            }
         }
     }
 
@@ -472,14 +485,13 @@ impl Processing {
                 return;
             }
         };
-        let started = self.desk.start_brir(request, cx);
         jobs::start(
-            &mut self.starting,
             &self.jobs,
-            started,
+            JobKind::Brir,
+            |desk, withdrawn, cx| desk.start_brir(request, withdrawn, cx),
             window,
             cx,
-            |page, error, _, _| page.refused = Some(error.into()),
+            |page, answer, _, _| page.refused = answer.err().map(Trouble::from),
         );
     }
 
@@ -534,14 +546,12 @@ impl Processing {
     }
 
     fn actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let running = self.jobs.read(cx).running();
-        let ready = running.is_none() && !self.starting.is_waiting();
         // The strip of the job has the button that cancels it.
-        let busy = running.is_some_and(|job| job.view.kind == JobKind::Brir);
+        let busy = self.jobs.read(cx).busy_with();
         vec![
             widgets::main_button("generate-brir", t(cx, "action_generate_brir"))
-                .loading(busy || self.starting.is_waiting())
-                .disabled(!ready)
+                .loading(busy == Some(JobKind::Brir))
+                .disabled(busy.is_some())
                 .on_click(cx.listener(|page, _, window, cx| page.start(window, cx)))
                 .into_any_element(),
         ]
@@ -966,6 +976,11 @@ impl Processing {
         let mut request = BrirRequest::default();
         let _ = options::write(&Entered(self, cx), &mut request);
         request
+    }
+
+    pub fn assignment(&self, purpose: Purpose) -> Option<(MeasurementFile, Assigned)> {
+        let (file, assigned) = self.assigned(purpose)?;
+        Some((file.clone(), assigned))
     }
 
     pub fn eq_found(&self) -> Option<&EqInspection> {

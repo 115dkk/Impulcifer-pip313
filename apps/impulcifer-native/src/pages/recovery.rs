@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::{Card, Parts};
 use crate::desk::{
-    Desk, JobKind, JobResult, JobStatus, Latest, RecoveryOptions, RecoveryPlan, RecoveryResult,
+    Check, Desk, JobKind, JobResult, JobStatus, RecoveryOptions, RecoveryPlan, RecoveryResult,
 };
 use crate::form::{on_typing, text_input, typed};
 use crate::jobs::{self, JobNews, Jobs};
@@ -23,9 +23,8 @@ pub struct Recovery {
     folder: Entity<InputState>,
     include_hangloose: bool,
     remove_silent_channels: bool,
-    planning: Latest,
-    plan: Option<Result<RecoveryPlan, Trouble>>,
-    starting: Latest,
+    /// What would be made of the folder with the options as they are now.
+    plan: Check<(String, RecoveryOptions), RecoveryPlan>,
     refused: Option<Trouble>,
     _subscriptions: Vec<Subscription>,
 }
@@ -47,6 +46,7 @@ impl Recovery {
                     news,
                     JobNews::Ended(JobKind::OutputRecovery | JobKind::Brir)
                 ) {
+                    page.plan.forget();
                     page.look(window, cx);
                 }
             }),
@@ -57,9 +57,7 @@ impl Recovery {
             folder,
             include_hangloose: false,
             remove_silent_channels: false,
-            planning: Latest::default(),
-            plan: None,
-            starting: Latest::default(),
+            plan: Check::default(),
             refused: None,
             _subscriptions: subscriptions,
         }
@@ -75,34 +73,36 @@ impl Recovery {
     /// Looks at the folder again: which files are there, and which would be made.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refused = None;
-        self.planning.ask_soon(
+        let folder = typed(&self.folder, cx);
+        let question = (!folder.is_empty()).then(|| (folder, self.options()));
+        self.plan.follow(
+            question,
             window,
             cx,
-            |page, cx| {
-                let folder = typed(&page.folder, cx);
-                if folder.is_empty() {
-                    page.plan = None;
-                    cx.notify();
-                    return None;
-                }
-                Some(page.desk.plan_recovery(folder, page.options(), cx))
-            },
-            |page, answer, _, _| page.plan = Some(answer.map_err(Trouble::from)),
+            |page: &Self, (folder, options), cx| page.desk.plan_recovery(folder, options, cx),
+            |page| &mut page.plan,
         );
         cx.notify();
     }
 
+    /// The folder and the options of the plan on the page, if it has files to make.
+    fn ready(&self) -> Option<&(String, RecoveryOptions)> {
+        let (question, plan) = self.plan.settled()?;
+        (!plan.planned_files.is_empty()).then_some(question)
+    }
+
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((folder, options)) = self.ready().cloned() else {
+            return;
+        };
         self.refused = None;
-        let folder = typed(&self.folder, cx);
-        let started = self.desk.start_recovery(folder, self.options(), cx);
         jobs::start(
-            &mut self.starting,
             &self.jobs,
-            started,
+            JobKind::OutputRecovery,
+            |desk, withdrawn, cx| desk.start_recovery(folder, options, withdrawn, cx),
             window,
             cx,
-            |page, error, _, _| page.refused = Some(error.into()),
+            |page, answer, _, _| page.refused = answer.err().map(Trouble::from),
         );
         cx.notify();
     }
@@ -136,10 +136,9 @@ impl Recovery {
     }
 
     fn action(&self, cx: &mut Context<Self>) -> AnyElement {
-        let missing = matches!(&self.plan, Some(Ok(plan)) if !plan.planned_files.is_empty());
-        let running = self.jobs.read(cx).running();
-        let restoring = running.is_some_and(|job| job.view.kind == JobKind::OutputRecovery);
-        let ready = missing && running.is_none() && !self.starting.is_waiting();
+        let busy = self.jobs.read(cx).busy_with();
+        let restoring = busy == Some(JobKind::OutputRecovery);
+        let ready = self.ready().is_some() && busy.is_none();
         let key = if restoring {
             "recovery_running_action"
         } else {
@@ -225,9 +224,15 @@ impl Recovery {
                     cx,
                 ))
             }));
-        match &self.plan {
+        match &self.plan.answer {
+            None if self.plan.is_asked() => {
+                column.child(widgets::muted(t(cx, "recovery_inventory_planning"), cx))
+            }
             None => column.child(widgets::muted(t(cx, "recovery_idle_detail"), cx)),
-            Some(Err(trouble)) => column.child(widgets::problem_note(&trouble.problem(cx), cx)),
+            Some(Err(error)) => column.child(widgets::problem_note(
+                &crate::problem::problem(error, cx),
+                cx,
+            )),
             Some(Ok(plan)) => column.child(ledger(plan, cx)),
         }
         .into_any_element()
@@ -258,6 +263,13 @@ impl Recovery {
                 .child(widgets::muted(text, cx).flex_1().min_w(px(200.0)))
                 .children(widgets::open_output(&self.jobs, &self.desk, cx)),
         )
+    }
+}
+
+#[cfg(test)]
+impl Recovery {
+    pub fn folder(&self) -> &Entity<InputState> {
+        &self.folder
     }
 }
 

@@ -156,6 +156,86 @@ pub fn rows(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
         }))
 }
 
+/// A name and its value. Several stand in [`facts`].
+pub fn fact(name: SharedString, value: Div, cx: &App) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w(px(280.0))
+        .py(px(5.0))
+        .gap(theme::SPACE_3)
+        .justify_between()
+        .child(muted(name, cx).flex_none())
+        .child(value.min_w_0().text_right())
+}
+
+/// Two of them share a line where there is room.
+pub fn facts(facts: impl IntoIterator<Item = Div>) -> Div {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_start()
+        .gap_x(theme::SPACE_6)
+        .children(facts)
+}
+
+#[derive(Clone)]
+pub struct Cell {
+    pub text: SharedString,
+    pub ink: Option<Hsla>,
+}
+
+/// Numbers below their columns; the first column names the line.
+pub fn table(
+    id: &'static str,
+    columns: &[SharedString],
+    lines: Vec<(SharedString, Vec<Cell>)>,
+    cx: &App,
+) -> AnyElement {
+    let hairline = Colors::get(cx).hairline;
+    let cell = |at: usize, line: usize, role: Role, name: SharedString| {
+        div()
+            .id(("cell", line * columns.len() + at))
+            .role(role)
+            .aria_label(name)
+            .flex_1()
+            .min_w_0()
+            .when(at > 0, |cell| cell.text_right())
+    };
+    let head = h_flex()
+        .id("head")
+        .role(Role::Row)
+        .w_full()
+        .items_end()
+        .gap(theme::SPACE_3)
+        .py(px(5.0))
+        .children(columns.iter().enumerate().map(|(at, name)| {
+            cell(at, 0, Role::ColumnHeader, name.clone()).child(muted(name.clone(), cx))
+        }));
+    let lines = lines.into_iter().enumerate().map(|(line, (name, cells))| {
+        h_flex()
+            .id(("line", line))
+            .role(Role::Row)
+            .w_full()
+            .gap(theme::SPACE_3)
+            .py(px(5.0))
+            .border_t_1()
+            .border_color(hairline)
+            .child(cell(0, line + 1, Role::RowHeader, name.clone()).child(code(name, cx)))
+            .children(cells.into_iter().enumerate().map(|(at, value)| {
+                let text = code(value.text.clone(), cx);
+                cell(at + 1, line + 1, Role::Cell, value.text)
+                    .child(text.when_some(value.ink, |text, ink| text.text_color(ink)))
+            }))
+    });
+    v_flex()
+        .id(id)
+        .role(Role::Table)
+        .w_full()
+        .child(head)
+        .children(lines)
+        .into_any_element()
+}
+
 /// A heading between the rows of a card.
 pub fn subheading(text: SharedString, cx: &App) -> AnyElement {
     div()

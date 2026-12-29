@@ -106,14 +106,13 @@ impl Updates {
             download_url: info.download_url.clone().unwrap_or_default(),
         };
         self.refused = None;
-        let started = self.desk.start_update(request, cx);
         jobs::start(
-            &mut self.installing,
             &self.jobs,
-            started,
+            JobKind::Update,
+            |desk, withdrawn, cx| desk.start_update(request, withdrawn, cx),
             window,
             cx,
-            |updates, error, _, _| updates.refused = Some(error.into()),
+            |updates, answer, _, _| updates.refused = answer.err().map(Trouble::from),
         );
         cx.notify();
     }
@@ -211,7 +210,7 @@ impl Updates {
 
     fn footer(updates: &Entity<Self>, cx: &App) -> DialogFooter {
         let this = updates.read(cx);
-        let busy = this.installing.is_waiting() || this.jobs.read(cx).running().is_some();
+        let busy = this.installing.is_waiting() || this.jobs.read(cx).busy_with().is_some();
         let later = widgets::button("later", t(cx, "update_button_later"))
             .on_click(|_, window, cx| window.close_dialog(cx));
         let target = updates.clone();

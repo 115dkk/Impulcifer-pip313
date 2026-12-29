@@ -328,17 +328,8 @@ pub fn measurements(
         cx,
         move |sheet, window, cx| {
             let sheet = sheet.read(cx);
-            let (path, assigned) = (sheet.file.path.clone(), sheet.assigned(cx));
-            let _ = page.update(cx, |page, cx| {
-                // Another file may have been chosen behind the dialog.
-                if page
-                    .assigned(purpose)
-                    .is_some_and(|(file, _)| file.path == path)
-                {
-                    page.measured_mut(purpose).own = Some(assigned);
-                }
-                page.changed(window, cx);
-            });
+            let (file, assigned) = (sheet.file.clone(), sheet.assigned(cx));
+            let _ = page.update(cx, |page, cx| page.assign(file, assigned, window, cx));
         },
     );
 }

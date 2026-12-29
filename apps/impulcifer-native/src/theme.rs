@@ -37,11 +37,18 @@ const REM: Pixels = px(16.0);
 pub const LABEL: FontWeight = FontWeight::SEMIBOLD;
 pub const TITLE: FontWeight = FontWeight::BOLD;
 
-const UI_FONT: &str = "Pretendard Variable";
+const UI_FONT: &str = "Pretendard";
 const CODE_FONT: &str = "JetBrains Mono";
 
-static PRETENDARD: &[u8] = include_bytes!("../../../font/PretendardVariable.ttf");
-static JETBRAINS_MONO: &[u8] = include_bytes!("../../../font/JetBrainsMono[wght].ttf");
+/// On Linux GPUI draws a variable font at its default weight only, so the three
+/// weights in use are files of their own. JetBrains Mono is variable: its default
+/// is the Regular of [`code_font`], the one weight it is used in.
+static FONTS: [&[u8]; 4] = [
+    include_bytes!("../fonts/Pretendard-Medium.otf"),
+    include_bytes!("../fonts/Pretendard-SemiBold.otf"),
+    include_bytes!("../fonts/Pretendard-Bold.otf"),
+    include_bytes!("../../../font/JetBrainsMono[wght].ttf"),
+];
 
 /// The roles of the screen's colours.
 #[derive(Clone, Debug)]
@@ -274,7 +281,7 @@ pub fn is_dark(choice: ThemeChoice, window: WindowAppearance) -> bool {
 }
 
 pub fn load_fonts(cx: &App) {
-    let files = [PRETENDARD, JETBRAINS_MONO].map(Cow::Borrowed).to_vec();
+    let files = FONTS.map(Cow::Borrowed).to_vec();
     if let Err(error) = cx.text_system().add_fonts(files) {
         eprintln!("the built-in fonts did not load: {error:#}");
     }

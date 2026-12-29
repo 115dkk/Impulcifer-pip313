@@ -1,18 +1,19 @@
 //! The job of the app, as the screens see it. It lives here and not in a page or
 //! a dialog: closing either, or changing skin or language, does not touch it.
 
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, progress::Progress, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::desk::{
-    Desk, JobEventData, JobKind, JobResult, JobStatus, JobUpdate, JobView, Latest, LogLevel,
-    LogLine, RecorderProgressEvent, Request, ServiceError,
+    Answer, CancelToken, Desk, JobEventData, JobKind, JobResult, JobStatus, JobUpdate, JobView,
+    Latest, LogLevel, LogLine, RecorderProgressEvent, Request, Severity,
 };
-use crate::problem;
 use crate::strings::{t, tf};
 use crate::theme::{self, Colors};
+use crate::{problem, report, widgets};
 
 pub struct Job {
     pub view: JobView,
@@ -41,11 +42,21 @@ pub enum JobNews {
     Ended(JobKind),
 }
 
+/// A job that the service has been asked for and has not answered about yet.
+struct Asked {
+    kind: JobKind,
+    withdrawn: CancelToken,
+}
+
 pub struct Jobs {
     desk: Desk,
+    asked: Option<Asked>,
     /// The job that runs, or the last one that ran.
     job: Option<Job>,
     log: ListState,
+    /// Whether the person turned from the report of the job to its log.
+    reads_log: bool,
+    report: ScrollHandle,
     following: Option<Task<()>>,
     cancelling: Latest,
 }
@@ -62,8 +73,11 @@ impl Jobs {
     pub fn new(desk: Desk) -> Self {
         Self {
             desk,
+            asked: None,
             job: None,
             log: new_log(),
+            reads_log: false,
+            report: ScrollHandle::new(),
             following: None,
             cancelling: Latest::default(),
         }
@@ -81,9 +95,55 @@ impl Jobs {
         self.job.as_ref().filter(|job| job.is_running())
     }
 
+    /// The job that has been asked for and has not begun.
+    pub fn asked(&self) -> Option<JobKind> {
+        self.asked.as_ref().map(|asked| asked.kind)
+    }
+
+    /// The job that runs or is about to: only one of all can.
+    pub fn busy_with(&self) -> Option<JobKind> {
+        self.asked()
+            .or_else(|| self.running().map(|job| job.view.kind))
+    }
+
+    /// Whether what the app is busy with ends when the person cancels it.
+    pub fn can_stop(&self) -> bool {
+        self.asked.is_some() || self.running().is_none_or(|job| job.view.cancellable)
+    }
+
+    /// What the service said about a start, for the page that asked. Nothing for
+    /// one that was withdrawn in time.
+    fn answered(
+        &mut self,
+        answer: Answer<JobView>,
+        withdrawn: &CancelToken,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Answer<()>> {
+        cx.notify();
+        let withdrawn = withdrawn.is_cancelled();
+        if !withdrawn {
+            self.asked = None;
+        }
+        match answer {
+            Ok(job) => {
+                let kind = job.kind;
+                self.follow(job, cx);
+                if withdrawn {
+                    self.stop(window, cx);
+                } else {
+                    cx.emit(JobNews::Started(kind));
+                }
+                Some(Ok(()))
+            }
+            Err(_) if withdrawn => None,
+            Err(error) => Some(Err(error)),
+        }
+    }
+
     /// Follows a job that has started to its end.
     pub fn follow(&mut self, view: JobView, cx: &mut Context<Self>) {
-        let (id, kind) = (view.job_id.clone(), view.kind);
+        let id = view.job_id.clone();
         self.job = Some(Job {
             view,
             stage: SharedString::default(),
@@ -93,8 +153,9 @@ impl Jobs {
             lost: 0,
         });
         self.log = new_log();
+        self.reads_log = false;
+        self.report = ScrollHandle::new();
         self.following = Some(self.desk.follow(id, cx, Self::read));
-        cx.emit(JobNews::Started(kind));
         cx.notify();
     }
 
@@ -131,8 +192,21 @@ impl Jobs {
         cx.notify();
     }
 
+    /// Withdraws the start that is under way, or asks the job that runs to stop.
     pub fn cancel(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(job) = self.running() else { return };
+        match self.asked.take() {
+            Some(asked) => {
+                asked.withdrawn.cancel();
+                cx.notify();
+            }
+            None => self.stop(window, cx),
+        }
+    }
+
+    fn stop(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(job) = self.running().filter(|job| job.view.cancellable) else {
+            return;
+        };
         let request = self.desk.cancel_job(job.view.job_id.clone(), cx);
         self.cancelling
             .ask(request, window, cx, |jobs, answer, _, _| {
@@ -390,94 +464,119 @@ pub fn output_folder(job: &Job) -> Option<String> {
     Some(folder.to_string_lossy().into_owned())
 }
 
-/// Starts a job and follows it. The refusal goes to `refused`.
+/// Asks the service for a job and follows it. `then` hears that it runs, or why it
+/// does not. The answer is waited for even after the person has withdrawn the
+/// start: a job that had begun by then has to be stopped.
 pub fn start<V: 'static>(
-    starting: &mut Latest,
     jobs: &Entity<Jobs>,
-    request: Request<JobView>,
+    kind: JobKind,
+    request: impl FnOnce(&Desk, CancelToken, &App) -> Request<JobView>,
     window: &Window,
     cx: &mut Context<V>,
-    refused: impl FnOnce(&mut V, ServiceError, &mut Window, &mut Context<V>) + 'static,
+    then: impl FnOnce(&mut V, Answer<()>, &mut Window, &mut Context<V>) + 'static,
 ) {
-    let jobs = jobs.clone();
-    starting.ask(
-        request,
-        window,
-        cx,
-        move |view, answer, window, cx| match answer {
-            Ok(job) => jobs.update(cx, |jobs, cx| jobs.follow(job, cx)),
-            Err(error) => refused(view, error, window, cx),
-        },
-    );
-}
-
-/// What a processing job that has ended wants the person to act on. The numbers
-/// for each speaker stand in the README beside the files.
-fn advice(job: &Job, cx: &App) -> Vec<SharedString> {
-    if job.is_running() {
-        return Vec::new();
-    }
-    let warnings = job.lines.iter();
-    let warnings = warnings.filter(|line| line.level == LogLevel::Warning);
-    let mut advice: Vec<_> = warnings
-        .map(|line| line_text(job.view.kind, line, cx))
-        .collect();
-    let average = match &job.view.result {
-        Some(JobResult::Brir(result)) => result.headphones.as_ref(),
-        _ => None,
-    };
-    let hertz = |hz: f64| match hz {
-        hz if hz < 1000.0 => format!("{hz:.0} Hz"),
-        hz => format!("{} kHz", (hz / 100.0).round() / 10.0),
-    };
-    let bands = average.into_iter().flat_map(|average| &average.spread);
-    let bands = bands.filter(|band| band.left_db.max(band.right_db) >= 6.0);
-    let bands: Vec<_> = bands
-        .map(|band| format!("{}–{}", hertz(band.lo_hz), hertz(band.hi_hz)))
-        .collect();
-    if !bands.is_empty() {
-        let bands = bands.join(", ");
-        advice.push(tf(cx, "headphones_vary", &[("bands", &bands)]));
-    }
-    advice
-}
-
-/// The stage, the bar and the log of a processing job.
-pub fn report(jobs: &Entity<Jobs>, cx: &App) -> Div {
-    let this = jobs.read(cx);
-    let c = Colors::get(cx);
-    let advice = this.job().map(|job| advice(job, cx)).unwrap_or_default();
-    let height = if advice.is_empty() { 280.0 } else { 200.0 };
-    let advice = advice.into_iter().map(|text| {
-        let warning = crate::desk::Severity::Warning;
-        crate::widgets::note(warning, text, None, cx).flex_none()
+    let view = cx.weak_entity();
+    jobs.update(cx, |jobs, cx| {
+        if jobs.busy_with().is_some() {
+            return;
+        }
+        let withdrawn = CancelToken::new();
+        let answer = request(&jobs.desk, withdrawn.clone(), cx).answer();
+        jobs.asked = Some(Asked {
+            kind,
+            withdrawn: withdrawn.clone(),
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |jobs, cx| {
+            let answer = answer.await;
+            let heard = jobs.update_in(cx, |jobs, window, cx| {
+                jobs.answered(answer, &withdrawn, window, cx)
+            });
+            if let Ok(Some(heard)) = heard {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    then(view, heard, window, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     });
-    let advice: Vec<_> = advice.collect();
-    v_flex()
+}
+
+/// What the log of a processing job warns of, with the key of each line.
+pub fn warnings(job: &Job) -> impl Iterator<Item = (Option<&str>, SharedString)> {
+    let lines = job.lines.iter();
+    let lines = lines.filter(|line| line.level == LogLevel::Warning);
+    lines.map(|line| (line.key.as_deref(), line.message.clone().into()))
+}
+
+/// What the dialog of a processing job holds: where the job stands and its log.
+/// Once it is done its report comes first, if there is something to report.
+pub fn sheet(jobs: &Entity<Jobs>, window: &Window, cx: &App) -> Div {
+    let this = jobs.read(cx);
+    let column = v_flex().w_full().gap(theme::SPACE_3);
+    let Some(job) = this.job() else {
+        return column;
+    };
+    let c = Colors::get(cx);
+    let failed = job.view.status == JobStatus::Failed;
+    let done = job.view.status == JobStatus::Succeeded;
+    let report = report::Report::of(job);
+    let views = report.is_some().then(|| {
+        let target = jobs.clone();
+        TabBar::new("job-views")
+            .segmented()
+            .selected_index(usize::from(this.reads_log))
+            .child(Tab::new().label(t(cx, "job_report")))
+            .child(Tab::new().label(t(cx, "job_sheet_log")))
+            .on_click(move |at: &usize, _, cx| {
+                target.update(cx, |jobs, cx| {
+                    jobs.reads_log = *at == 1;
+                    cx.notify();
+                });
+            })
+    });
+    let head = h_flex()
         .w_full()
         .gap(theme::SPACE_3)
-        .when_some(this.job(), |column, job| {
-            let failed = job.view.status == JobStatus::Failed;
-            column
-                .child(
-                    div()
-                        .text_size(theme::TEXT_UI)
-                        .line_height(px(20.0))
-                        .when(failed, |div| div.text_color(c.danger))
-                        .child(state_line(job, cx)),
-                )
-                .child(progress("job-progress", job, cx))
-        })
-        .when(!advice.is_empty(), |column| {
-            column.child(
-                v_flex()
-                    .id("job-advice")
-                    .w_full()
-                    .max_h(px(180.0))
-                    .overflow_y_scroll()
-                    .gap(theme::SPACE_2)
-                    .children(advice),
-            )
-        })
-        .child(div().h(px(height)).child(this.log(jobs, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(theme::TEXT_UI)
+                .line_height(px(20.0))
+                .when(failed, |div| div.text_color(c.danger))
+                .child(state_line(job, cx)),
+        )
+        .children(views);
+    let column = column.child(head).when(!done, |column| {
+        column.child(progress("job-progress", job, cx))
+    });
+    // The title, the buttons and the lines above take the rest of the window.
+    let room = (window.viewport_size().height - px(270.0)).clamp(px(200.0), px(440.0));
+    let warnings: Vec<_> = if job.is_running() || report.is_some() {
+        Vec::new()
+    } else {
+        warnings(job)
+            .map(|(_, text)| widgets::note(Severity::Warning, text, None, cx).flex_none())
+            .collect()
+    };
+    if let Some(report) = report.filter(|_| !this.reads_log) {
+        return column.child(report.show(&this.report, room, cx));
+    }
+    let (above, room) = if warnings.is_empty() {
+        (None, room)
+    } else {
+        let above = v_flex()
+            .id("job-warnings")
+            .w_full()
+            .max_h(px(110.0))
+            .overflow_y_scroll()
+            .gap(theme::SPACE_2)
+            .children(warnings);
+        (Some(above), room - px(110.0))
+    };
+    column
+        .children(above)
+        .child(div().h(room).child(this.log(jobs, cx)))
 }

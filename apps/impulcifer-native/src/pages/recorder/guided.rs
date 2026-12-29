@@ -10,10 +10,10 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Recorder, ShowEnd};
+use super::{Recorder, ShowEnd, Take};
 use crate::desk::{
-    CheckResult, GuidedTake, JobStatus, Mode, RecordingOptions, RecordingResult, RecordingSource,
-    Severity,
+    CheckResult, GuidedTake, JobKind, JobStatus, Mode, RecordingOptions, RecordingResult,
+    RecordingSource, Severity,
 };
 use crate::form::Say;
 use crate::jobs;
@@ -27,10 +27,11 @@ const COUNTDOWN: u32 = 8;
 const TARGET: &str = "7.1";
 
 /// A step in the folder it is recorded into: the same step elsewhere is another.
-type StepKey = (String, String, String, usize);
+pub(super) type StepKey = (String, String, String, usize);
 
 struct Countdown {
     left: u32,
+    take: Take,
     _task: Task<()>,
 }
 
@@ -40,19 +41,9 @@ pub struct Guided {
     /// What the checks said about the steps recorded so far.
     outcomes: HashMap<StepKey, Vec<CheckResult>>,
     countdown: Option<Countdown>,
-    /// The step the running recording is about.
-    recording: Option<StepKey>,
-}
-
-impl Guided {
-    /// The step that the recording about to start is for.
-    pub(super) fn record(&mut self, step: Option<StepKey>) {
-        self.recording = step;
-    }
-
-    pub(super) fn take_step(&mut self) -> Option<StepKey> {
-        self.recording.take()
-    }
+    /// The step that the last recording is for, while it runs and afterwards. None
+    /// for a recording outside a plan.
+    pub(super) recorded: Option<StepKey>,
 }
 
 fn direction(azimuth: f64, cx: &App) -> SharedString {
@@ -187,14 +178,18 @@ impl Recorder {
         request
     }
 
-    /// Counts down, then records the step.
+    /// Counts down, then records the step as everything is entered now.
     pub(super) fn record_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refused = None;
         cx.notify();
-        if let Err(trouble) = self.request(Mode::Speakers, cx) {
-            self.refused = Some(trouble);
-            return;
-        }
+        let request = match self.request(Mode::Speakers, cx) {
+            Ok(request) => request,
+            Err(trouble) => {
+                self.refused = Some(trouble);
+                return;
+            }
+        };
+        let step = Some(self.step_key(self.guided.step, cx));
         let task = cx.spawn_in(window, async move |page, cx| {
             loop {
                 let second = cx.background_executor().timer(Duration::from_secs(1));
@@ -207,6 +202,7 @@ impl Recorder {
         });
         self.guided.countdown = Some(Countdown {
             left: COUNTDOWN,
+            take: Take { request, step },
             _task: task,
         });
         cx.emit(ShowEnd);
@@ -221,20 +217,18 @@ impl Recorder {
         if countdown.left > 0 {
             return false;
         }
-        self.guided.countdown = None;
-        // Another job may have started meanwhile; this step has not then.
-        if self.jobs.read(cx).running().is_some() || self.starting.is_waiting() {
-            return true;
-        }
-        match self.request(Mode::Speakers, cx) {
-            Ok(request) => {
-                let step = self.step_key(self.guided.step, cx);
-                self.guided.record(Some(step));
-                self.start(request, window, cx);
-            }
-            Err(trouble) => self.refused = Some(trouble),
+        // Another job may have started meanwhile; this step does not then.
+        if let Some(Countdown { take, .. }) = self.guided.countdown.take() {
+            self.start(take, window, cx);
         }
         true
+    }
+
+    /// Whether the last recording is a step of the plan on the page, which shows
+    /// what the checks said about it.
+    pub(super) fn shows_recorded_step(&self, cx: &App) -> bool {
+        let step = self.guided.recorded.as_ref();
+        self.plan(cx).is_some() && step.is_some_and(|step| *step == self.step_key(step.3, cx))
     }
 
     /// A clean step moves on to the next one that is not recorded yet. One with
@@ -245,7 +239,7 @@ impl Recorder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(key), Some(result)) = (self.guided.take_step(), result) else {
+        let (Some(key), Some(result)) = (self.guided.recorded.clone(), result) else {
             return;
         };
         let clean = result.checks.is_empty();
@@ -329,7 +323,7 @@ impl Recorder {
         if done {
             notes.push(note(Severity::Info, t(cx, "guided_all_done"), None, cx).into_any_element());
         }
-        let busy = self.is_counting() || self.jobs.read(cx).running().is_some();
+        let busy = self.is_counting() || self.jobs.read(cx).busy_with().is_some();
         let turn_to = |id: &'static str, key: &str, to: Option<usize>, cx: &mut Context<Self>| {
             widgets::button(id, t(cx, key))
                 .disabled(busy || to.is_none())
@@ -389,12 +383,11 @@ impl Recorder {
     fn step_line(&self, at: usize, take: &GuidedTake, cx: &mut Context<Self>) -> AnyElement {
         let c = Colors::get(cx).clone();
         let chosen = at == self.guided.step;
-        let running = self.jobs.read(cx).running().is_some() || self.is_counting();
-        let recording = self.guided.recording.as_ref() == Some(&self.step_key(at, cx))
-            && self
-                .jobs
-                .read(cx)
-                .running()
+        let jobs = self.jobs.read(cx);
+        let running = jobs.busy_with().is_some() || self.is_counting();
+        let recording = self.guided.recorded.as_ref() == Some(&self.step_key(at, cx))
+            && jobs
+                .of(JobKind::Recording)
                 .is_some_and(|job| job.view.status == JobStatus::Running);
         let (state, ink) = match self.outcome(at, cx) {
             _ if recording => ("speaker_state_recording", c.accent_ink),

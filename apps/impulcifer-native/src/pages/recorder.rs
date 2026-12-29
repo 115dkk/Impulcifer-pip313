@@ -20,7 +20,7 @@ use crate::desk::{
     RecordingSource, ReferenceMeasurement, Severity, ShareMode, SharePreference, SweepLayout,
     SweepSpec,
 };
-use crate::form::{Choice, Say, enter, number, on_typing, text_input, typed};
+use crate::form::{Choice, Say, enter, number, on_typing, text_input, typed, whole};
 use crate::jobs::{self, Job, JobNews, Jobs};
 use crate::problem::{Sentence, Trouble, problem};
 use crate::strings::{label, t, tf};
@@ -70,9 +70,18 @@ pub struct Recorder {
 
     generating: Latest,
     generated: Option<Result<(usize, String), Trouble>>,
-    starting: Latest,
+    /// Where the recording would land, for the question before it.
+    placing: Latest,
     refused: Option<Trouble>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A recording as the person asked for it, and the step of a plan that it is.
+/// What is entered afterwards does not change it.
+#[derive(Clone)]
+struct Take {
+    request: RecordingOptions,
+    step: Option<guided::StepKey>,
 }
 
 /// The end of the page has something to show, such as the step to turn to.
@@ -209,7 +218,7 @@ impl Recorder {
             heard: HashMap::new(),
             generating: Latest::default(),
             generated: None,
-            starting: Latest::default(),
+            placing: Latest::default(),
             refused: None,
             _subscriptions: Vec::new(),
         };
@@ -322,9 +331,8 @@ impl Recorder {
         }
         if source == "custom" {
             let wrong = || Trouble::said("error_test_signal_manual_invalid");
-            let rate = number(&typed(&self.rate, cx)).ok_or_else(wrong)?;
             // The service names the rates it takes.
-            sweep.fs = rate.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+            sweep.fs = whole(&typed(&self.rate, cx)).ok_or_else(wrong)? as u32;
             sweep.duration = number(&typed(&self.seconds, cx)).ok_or_else(wrong)?;
         }
         Ok(RecordingSource::Sweep(sweep))
@@ -360,12 +368,16 @@ impl Recorder {
             request.append = self.append;
             request.force_channels = self.force_channels;
             if self.force_channels {
-                let channels = number(&typed(&self.channels, cx))
+                request.channels = self
+                    .forced_channels(cx)
                     .ok_or(Trouble::NotANumber("label_force_channels"))?;
-                request.channels = channels.round().clamp(0.0, f64::from(u16::MAX)) as u16;
             }
         }
         Ok(request)
+    }
+
+    fn forced_channels(&self, cx: &App) -> Option<u16> {
+        whole(&typed(&self.channels, cx)).map(|channels| channels as u16)
     }
 
     /// Looks up where the recording would land.
@@ -602,7 +614,7 @@ impl Recorder {
             request.append,
             cx,
         );
-        self.starting.ask(
+        self.placing.ask(
             landing,
             window,
             cx,
@@ -656,29 +668,33 @@ impl Recorder {
                     ],
                 )
             }),
-            confirm: |cx| t(cx, "studio_record_start"),
+            confirm: Rc::new(|cx| t(cx, "studio_record_start")),
             look: ButtonVariant::Primary,
         };
         let page = cx.weak_entity();
+        let take = Take {
+            request,
+            step: None,
+        };
         confirm::ask(question, window, cx, move |window, cx| {
-            let _ = page.update(cx, |page, cx| page.start(request, window, cx));
+            let _ = page.update(cx, |page, cx| page.start(take, window, cx));
         });
     }
 
-    fn start(&mut self, request: RecordingOptions, window: &mut Window, cx: &mut Context<Self>) {
-        let started = self.desk.start_recording(request.clone(), cx);
+    fn start(&mut self, take: Take, window: &mut Window, cx: &mut Context<Self>) {
+        let request = take.request.clone();
         jobs::start(
-            &mut self.starting,
             &self.jobs,
-            started,
+            JobKind::Recording,
+            |desk, withdrawn, cx| desk.start_recording(request, withdrawn, cx),
             window,
             cx,
-            move |page, error, window, cx| match &error.confirmation {
-                Some(warning) => page.confirm_warning(request, (**warning).clone(), window, cx),
-                None => {
-                    page.guided.take_step();
-                    page.refused = Some(error.into());
-                }
+            move |page, answer, window, cx| match answer {
+                Ok(()) => page.guided.recorded = take.step,
+                Err(error) => match &error.confirmation {
+                    Some(warning) => page.confirm_warning(take, (**warning).clone(), window, cx),
+                    None => page.refused = Some(error.into()),
+                },
             },
         );
     }
@@ -687,7 +703,7 @@ impl Recorder {
     /// too few channels.
     fn confirm_warning(
         &mut self,
-        mut request: RecordingOptions,
+        mut take: Take,
         warning: Confirmation,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -695,18 +711,13 @@ impl Recorder {
         let question = Question {
             title: |cx| t(cx, "message_warning"),
             about: Rc::new(move |cx| warning_text(&warning, cx)),
-            confirm: |cx| t(cx, "action_record_anyway"),
+            confirm: Rc::new(|cx| t(cx, "action_record_anyway")),
             look: ButtonVariant::Primary,
         };
-        // Until the person agrees, no step is being recorded.
-        let step = self.guided.take_step();
         let page = cx.weak_entity();
         confirm::ask(question, window, cx, move |window, cx| {
-            request.confirm_warnings = true;
-            let _ = page.update(cx, |page, cx| {
-                page.guided.record(step);
-                page.start(request, window, cx);
-            });
+            take.request.confirm_warnings = true;
+            let _ = page.update(cx, |page, cx| page.start(take, window, cx));
         });
     }
 
@@ -783,11 +794,11 @@ impl Recorder {
         if let Some(countdown) = self.countdown(cx) {
             return vec![countdown];
         }
-        let running = self.jobs.read(cx).running();
         // The strip of the job has the button that cancels it.
-        let busy = running.is_some_and(|job| job.view.kind == JobKind::Recording);
+        let work = self.jobs.read(cx).busy_with();
+        let busy = work == Some(JobKind::Recording);
         let ready =
-            self.boot.capabilities.recording && running.is_none() && !self.starting.is_waiting();
+            self.boot.capabilities.recording && work.is_none() && !self.placing.is_waiting();
         let record = |button: Button, mode: Mode, cx: &mut Context<Self>| {
             button
                 .disabled(!ready)
@@ -1089,7 +1100,7 @@ impl Recorder {
         if !self.force_channels {
             return t(cx, "message_using_default_recording");
         }
-        let channels = number(&typed(&self.channels, cx)).unwrap_or(0.0) as u16;
+        let channels = self.forced_channels(cx).unwrap_or(0);
         let (key, list) = KNOWN_CHANNELS
             .iter()
             .find(|(known, _, _)| *known == channels)
@@ -1177,9 +1188,7 @@ impl Recorder {
             Some(note(severity, text, None, cx).into_any_element())
         });
         let mut notes: Vec<_> = lines.collect();
-        // The steps of a plan keep their own.
-        let own = self.plan(cx).is_some();
-        if let Some(result) = result.filter(|result| !(own && result.mode == Mode::Speakers))
+        if let Some(result) = result.filter(|_| !self.shows_recorded_step(cx))
             && (!result.measurements.is_empty() || !result.checks.is_empty())
         {
             notes.extend(check_notes(&result.checks, cx));
@@ -1343,7 +1352,7 @@ fn speakers(job: &Job, result: Option<&RecordingResult>, cx: &App) -> Div {
                 } else {
                     c.border
                 })
-                .child(widgets::code(name.clone(), cx).font_weight(theme::LABEL))
+                .child(widgets::label_text(name.clone().into()))
                 .child(
                     div().h(px(4.0)).w_full().rounded_full().bg(c.track).child(
                         div()
@@ -1389,6 +1398,15 @@ impl Recorder {
     pub fn devices(&self) -> Option<&AudioDevices> {
         self.devices.as_ref()
     }
+    /// How many notes stand below the last recording.
+    pub fn notes(&self, cx: &App) -> usize {
+        let job = self.jobs.read(cx).of(JobKind::Recording).unwrap();
+        let result = match &job.view.result {
+            Some(JobResult::Recording(result)) => Some(&**result),
+            _ => None,
+        };
+        self.findings(job, result, cx).len()
+    }
     pub fn asked_for(&self, mode: Mode, cx: &App) -> RecordingOptions {
         self.request(mode, cx).ok().unwrap()
     }
@@ -1410,9 +1428,10 @@ impl Recorder {
         }
         for (field, text) in [
             (&self.speakers, "BL,BR"),
-            (&self.rate, "44100"),
+            (&self.rate, "44100.9"),
             (&self.seconds, "3"),
-            (&self.channels, "4"),
+            // Whole numbers lose what stands behind the point, as in the Tauri screen.
+            (&self.channels, "4.9"),
         ] {
             enter(field, text, window, cx);
         }

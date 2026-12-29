@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use crate::desk::{
     BrirRequest, DecaySpec, EqChoice, EqChoices, IMMERSIVE_LAYOUTS, ProcessingConfig, Purpose,
 };
-use crate::form::{Say, number};
+use crate::form::{Say, number, whole};
 use crate::measured::entries;
 use crate::widgets::Pick;
 
@@ -424,11 +424,10 @@ pub fn test_signal(values: &dyn Values) -> Result<Option<String>, Wrong> {
     match values.text("test_signal").as_str() {
         "auto" => Ok(None),
         "manual" => {
-            let number = |id: &str| {
-                number(&values.text(id)).ok_or(Wrong::Said("error_test_signal_manual_invalid"))
-            };
-            let (seconds, rate) = (number("test_signal_seconds")?, number("test_signal_rate")?);
-            Ok(Some(format!("generate:{seconds}s@{}", rate.round())))
+            let wrong = || Wrong::Said("error_test_signal_manual_invalid");
+            let seconds = number(&values.text("test_signal_seconds")).ok_or_else(wrong)?;
+            let rate = whole(&values.text("test_signal_rate")).ok_or_else(wrong)?;
+            Ok(Some(format!("generate:{seconds}s@{rate}")))
         }
         "file" => Some(values.text("test_signal_file"))
             .filter(|file| !file.is_empty())
@@ -1344,8 +1343,8 @@ const VIRTUAL_BASS: &[Opt] = &[
         offered: |values| !values.is("vbass_mode", "auto"),
         write: |hz, _, request| {
             // The service holds it within its own limits.
-            let hz = num(hz)?.round().clamp(0.0, 1e6) as u32;
-            set(&mut request.config.vbass_freq, hz)
+            let hz = whole(hz).ok_or(Wrong::NoNumber)?;
+            set(&mut request.config.vbass_freq, hz as u32)
         },
         ..PLAIN
     },
@@ -1470,7 +1469,10 @@ const TONE: &[Opt] = &[
         write: |balance, values, request| {
             let balance = match balance {
                 "none" => return Ok(()),
-                "number" => num(&values.text("channel_balance_db"))?.to_string(),
+                "number" => {
+                    let db = whole(&values.text("channel_balance_db")).ok_or(Wrong::NoNumber)?;
+                    (db as i64).to_string()
+                }
                 method => method.to_owned(),
             };
             set(&mut request.config.channel_balance, Some(balance))

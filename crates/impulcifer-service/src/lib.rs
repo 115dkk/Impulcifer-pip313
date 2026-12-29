@@ -19,7 +19,7 @@ pub mod update;
 
 use args::Args;
 use impulcifer_jobs::registry::{JobRegistry, panic_message};
-use impulcifer_types::audio::AudioBackend;
+use impulcifer_types::audio::{AudioBackend, CancelToken};
 use impulcifer_types::constants::SPEAKER_NAMES;
 use impulcifer_types::ipc::IpcMethod;
 use impulcifer_types::job::JobSnapshot;
@@ -175,6 +175,8 @@ impl ImpulciferService {
 
     fn execute(&self, method: IpcMethod, args: Args) -> Result<Value, ServiceError> {
         let operations = &self.operations;
+        // No method of this surface withdraws a start.
+        let waited_for = CancelToken::new();
         match method {
             IpcMethod::Bootstrap => {
                 args.count(0, 0)?;
@@ -243,7 +245,7 @@ impl ImpulciferService {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let request = recording::request::decode(args.get(0))?;
-                started(operations.launch_recording(request, confirmed)?)
+                started(operations.launch_recording(request, confirmed, &waited_for)?)
             }
             IpcMethod::PollJob => {
                 args.count(1, 2)?;
@@ -273,7 +275,8 @@ impl ImpulciferService {
             }
             IpcMethod::StartBrir => {
                 args.count(1, 1)?;
-                started(operations.launch_brir(operations::BrirRequest::from_json(args.get(0))?)?)
+                let request = operations::BrirRequest::from_json(args.get(0))?;
+                started(operations.launch_brir(request, &waited_for)?)
             }
             IpcMethod::InspectRoomMeasurements => {
                 args.count(1, 1)?;
@@ -297,7 +300,7 @@ impl ImpulciferService {
             IpcMethod::StartOutputRecovery => {
                 args.count(1, 1)?;
                 let (directory, options) = recovery::decode_request(args.get(0))?;
-                started(operations.launch_output_recovery(directory, options)?)
+                started(operations.launch_output_recovery(directory, options, &waited_for)?)
             }
             IpcMethod::DetectSweep | IpcMethod::GenerateSweepSet => {
                 let detect = method == IpcMethod::DetectSweep;
@@ -382,7 +385,7 @@ impl ImpulciferService {
             }
             IpcMethod::StartUpdate => {
                 args.count(1, 1)?;
-                started(operations.launch_update(update::decode(args.get(0))?)?)
+                started(operations.launch_update(update::decode(args.get(0))?, &waited_for)?)
             }
             IpcMethod::ApplyPendingUpdate => {
                 args.count(0, 0)?;

@@ -146,7 +146,7 @@ note = "Stable (tabs) and Studio (sidebar and cards), after the 2.x CustomTkinte
 id = "native.recording"
 kind = "app"
 status = "implemented"
-tests = ["impulcifer-native::an_output_with_too_few_channels_is_asked_about", "impulcifer-native::the_target_of_a_recording_follows_the_folder_that_was_picked", "impulcifer-native::the_recording_page_fills_every_field_of_a_recording"]
+tests = ["impulcifer-native::an_output_with_too_few_channels_is_asked_about", "impulcifer-native::the_target_of_a_recording_follows_the_folder_that_was_picked", "impulcifer-native::the_recording_page_fills_every_field_of_a_recording", "impulcifer-native::a_recording_stays_the_one_it_was_started_as"]
 
 [[feature]]
 id = "native.guided_recording"
@@ -159,7 +159,7 @@ note = "the head-turn plans of the service (impulcifer-types/src/guided.rs) as a
 id = "native.processing"
 kind = "app"
 status = "implemented"
-tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli", "impulcifer-native::an_untouched_page_asks_for_nothing_but_the_defaults", "impulcifer-native::the_page_reaches_every_field_of_a_job_and_sends_only_what_it_offers", "impulcifer-native::the_same_choices_make_the_request_of_the_tauri_page"]
+tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli", "impulcifer-native::an_untouched_page_asks_for_nothing_but_the_defaults", "impulcifer-native::the_page_reaches_every_field_of_a_job_and_sends_only_what_it_offers", "impulcifer-native::the_same_choices_make_the_request_of_the_tauri_page", "impulcifer-native::an_assignment_outlives_its_file_being_put_away"]
 note = "every option stands in one table (options.rs); an option that is not offered is not sent, and a field of the service that no option writes fails a test"
 
 [[feature]]
@@ -173,7 +173,28 @@ note = "measurement files, one long recording, EQ files and the test signal are 
 id = "native.close_during_a_job"
 kind = "app"
 status = "implemented"
-tests = ["impulcifer-native::closing_the_window_during_a_job_asks_first"]
+tests = ["impulcifer-native::closing_the_window_during_a_job_asks_first", "impulcifer-native::closing_waits_for_a_job_that_cannot_be_stopped"]
+note = "a job that can be cancelled is, and the app ends with it; an update or a recovery is waited for; closing once more waits for neither"
+
+[[feature]]
+id = "native.withdraw_a_start"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::a_start_can_be_withdrawn_from_the_press_on", "impulcifer-service::quick_operations_answer_while_a_device_list_hangs"]
+note = "every start_* of Operations takes a token: once it is cancelled no job begins, and one that had begun by then is cancelled at once"
+
+[[feature]]
+id = "native.report"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::an_untouched_brir_page_writes_the_files_of_the_cli"]
+note = "what a finished BRIR measured: ear timing, bass lost to the crop, averaged headphone recordings; sentences first, then the numbers per speaker and ear (report.rs)"
+
+[[feature]]
+id = "native.output_recovery"
+kind = "app"
+status = "implemented"
+tests = ["impulcifer-native::only_the_plan_of_now_can_be_restored"]
 
 [[feature]]
 id = "native.catalogue"

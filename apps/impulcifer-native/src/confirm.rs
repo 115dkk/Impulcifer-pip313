@@ -23,12 +23,14 @@ pub fn with_own_buttons(dialog: Dialog) -> Dialog {
     })
 }
 
+type Text = Rc<dyn Fn(&App) -> SharedString>;
+
 /// What the dialog says, asked for again on every frame so that it follows the
-/// language.
+/// language and what it is about.
 pub struct Question {
     pub title: fn(&App) -> SharedString,
-    pub about: Rc<dyn Fn(&App) -> SharedString>,
-    pub confirm: fn(&App) -> SharedString,
+    pub about: Text,
+    pub confirm: Text,
     pub look: ButtonVariant,
 }
 

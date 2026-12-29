@@ -8,6 +8,10 @@
 //! that the unmarked ones need. A panic of an audio backend or a host adapter
 //! passes through; only the JSON surface catches it.
 //!
+//! Checking a request can take longer than a person wants to wait, so every
+//! `start_*` has a token that withdraws it: no job begins once it is cancelled.
+//! A job that has begun is stopped with [`Operations::cancel_job`].
+//!
 //! [`ImpulciferService::call`]: crate::ImpulciferService::call
 
 use crate::brir::{self, Catalog, sweep_grid};
@@ -16,7 +20,7 @@ use crate::settings;
 use crate::update::{self, install_kind::InstallKind};
 use crate::{HostAdapter, args::invalid, path_text, paths, platform, recovery};
 use impulcifer_jobs::registry::{JobContext, JobFailure, JobRegistry};
-use impulcifer_types::audio::{AudioBackend, ShareMode, SharePreference};
+use impulcifer_types::audio::{AudioBackend, CancelToken, ShareMode, SharePreference};
 use impulcifer_types::config::ProcessingConfig;
 use impulcifer_types::constants::{
     SWEEP_TRACK_LAYOUTS, hdmi_track_order, sweep_layout_speakers, sweep_track_order,
@@ -403,8 +407,12 @@ impl Operations {
         &self,
         kind: JobKind,
         cancellable: bool,
+        withdrawn: &CancelToken,
         body: impl FnOnce(&JobContext) -> Result<Value, JobFailure> + Send + 'static,
     ) -> Result<JobSnapshot, ServiceError> {
+        if withdrawn.is_cancelled() {
+            return Err(invalid("The start was withdrawn."));
+        }
         self.jobs.start(kind, cancellable, body).map_err(|code| {
             ServiceError::new(
                 code,
@@ -418,15 +426,24 @@ impl Operations {
     // ---- BRIR
 
     /// *May take long:* checks the measurement folder and the EQ files.
-    pub fn start_brir(&self, request: BrirRequest) -> Result<JobView, ServiceError> {
-        self.launch_brir(request.checked()?).map(Into::into)
+    pub fn start_brir(
+        &self,
+        request: BrirRequest,
+        withdrawn: &CancelToken,
+    ) -> Result<JobView, ServiceError> {
+        self.launch_brir(request.checked()?, withdrawn)
+            .map(Into::into)
     }
 
     /// `request` has passed the rules.
-    pub(crate) fn launch_brir(&self, request: BrirRequest) -> Result<JobSnapshot, ServiceError> {
+    pub(crate) fn launch_brir(
+        &self,
+        request: BrirRequest,
+        withdrawn: &CancelToken,
+    ) -> Result<JobSnapshot, ServiceError> {
         let catalog = self.catalogue();
         let data = self.data_dir.clone();
-        self.launch(JobKind::Brir, true, move |ctx| {
+        self.launch(JobKind::Brir, true, withdrawn, move |ctx| {
             ctx.check_cancelled()?;
             let run =
                 brir::run::run_with_choices(&request.config, &request.eq, &catalog, ctx, &data)?;
@@ -522,9 +539,13 @@ impl Operations {
     /// Ends in [`ServiceError::confirmation`] when a person should decide first;
     /// `confirm_warnings` goes ahead. *May take long:* reads the playback file
     /// and lists the devices.
-    pub fn start_recording(&self, request: RecordingOptions) -> Result<JobView, ServiceError> {
+    pub fn start_recording(
+        &self,
+        request: RecordingOptions,
+        withdrawn: &CancelToken,
+    ) -> Result<JobView, ServiceError> {
         let confirmed = request.confirm_warnings;
-        self.launch_recording(request.validated()?, confirmed)
+        self.launch_recording(request.validated()?, confirmed, withdrawn)
             .map(Into::into)
     }
 
@@ -533,6 +554,7 @@ impl Operations {
         &self,
         mut request: ValidatedRecording,
         confirmed: bool,
+        withdrawn: &CancelToken,
     ) -> Result<JobSnapshot, ServiceError> {
         if !confirmed
             && let Some(warning) = recording::devices::output_warning(&*self.backend, &request)
@@ -574,7 +596,7 @@ impl Operations {
         request.record_path = placement.record_path.clone();
         let new_folder = placement.new_folder.clone();
         let backend = Arc::clone(&self.backend);
-        let job = self.launch(JobKind::Recording, true, move |ctx| {
+        let job = self.launch(JobKind::Recording, true, withdrawn, move |ctx| {
             if let Some(folder) = new_folder {
                 ctx.log(json!({
                     "level":"info",
@@ -606,8 +628,9 @@ impl Operations {
         &self,
         dir: &str,
         options: RecoveryOptions,
+        withdrawn: &CancelToken,
     ) -> Result<JobView, ServiceError> {
-        self.launch_output_recovery(recovery::validate_directory(dir)?, options)
+        self.launch_output_recovery(recovery::validate_directory(dir)?, options, withdrawn)
             .map(Into::into)
     }
 
@@ -615,8 +638,9 @@ impl Operations {
         &self,
         dir: PathBuf,
         options: RecoveryOptions,
+        withdrawn: &CancelToken,
     ) -> Result<JobSnapshot, ServiceError> {
-        self.launch(JobKind::OutputRecovery, false, move |_ctx| {
+        self.launch(JobKind::OutputRecovery, false, withdrawn, move |_ctx| {
             let result = recovery::recover_brir_outputs(&dir, &options)
                 .map_err(recovery::RecoveryError::failure)?;
             serde_json::to_value(result)
@@ -668,18 +692,24 @@ impl Operations {
         })
     }
 
-    pub fn start_update(&self, request: UpdateRequest) -> Result<JobView, ServiceError> {
-        self.launch_update(request.validated()?).map(Into::into)
+    pub fn start_update(
+        &self,
+        request: UpdateRequest,
+        withdrawn: &CancelToken,
+    ) -> Result<JobView, ServiceError> {
+        self.launch_update(request.validated()?, withdrawn)
+            .map(Into::into)
     }
 
     pub(crate) fn launch_update(
         &self,
         request: UpdateRequest,
+        withdrawn: &CancelToken,
     ) -> Result<JobSnapshot, ServiceError> {
         let host = Arc::clone(&self.host);
         let options = self.update_options.clone();
         let updates = Arc::clone(&self.updates);
-        self.launch(JobKind::Update, false, move |ctx| {
+        self.launch(JobKind::Update, false, withdrawn, move |ctx| {
             updates.run(request, &options, host, ctx)
         })
     }

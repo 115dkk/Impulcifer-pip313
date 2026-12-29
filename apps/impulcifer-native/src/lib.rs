@@ -15,6 +15,7 @@ mod measured;
 mod options;
 mod pages;
 mod problem;
+mod report;
 mod shell;
 mod skins;
 mod strings;
@@ -122,7 +123,7 @@ async fn get_ready(
     cx.update(|cx| desk.attend(errands, cx));
     let (boot, language) = cx
         .update(|cx| desk.bootstrap(cx))
-        .first_answer()
+        .answer()
         .await
         .map_err(|error| error.message)?;
     let preferences = language.preferences;

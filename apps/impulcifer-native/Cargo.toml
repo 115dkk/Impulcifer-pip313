@@ -23,5 +23,6 @@ serde_json.workspace = true
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 impulcifer-cli = { path = "../../crates/impulcifer-cli" }
+impulcifer-io = { path = "../../crates/impulcifer-io" }
 regex.workspace = true
 tempfile = "3"

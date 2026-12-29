@@ -60,20 +60,23 @@ fn typed_and_json_brir_requests_do_the_same_work() {
     let first = service(&typed, JobRegistry::new());
     let operations = first.operations();
     let job = operations
-        .start_brir(BrirRequest {
-            config: ProcessingConfig {
-                dir_path: Some(format!(" {} ", typed.0.display())),
-                test_signal: Some("  ".into()),
-                channel_balance: Some("-1.5".into()),
-                decay: Some(DecaySpec::Uniform(0.3)),
-                target_level: Some(-12.0),
-                ..ProcessingConfig::default()
+        .start_brir(
+            BrirRequest {
+                config: ProcessingConfig {
+                    dir_path: Some(format!(" {} ", typed.0.display())),
+                    test_signal: Some("  ".into()),
+                    channel_balance: Some("-1.5".into()),
+                    decay: Some(DecaySpec::Uniform(0.3)),
+                    target_level: Some(-12.0),
+                    ..ProcessingConfig::default()
+                },
+                eq: EqChoices {
+                    both: EqChoice::Off,
+                    ..EqChoices::default()
+                },
             },
-            eq: EqChoices {
-                both: EqChoice::Off,
-                ..EqChoices::default()
-            },
-        })
+            &CancelToken::new(),
+        )
         .unwrap();
     assert_eq!((job.kind, job.status), (JobKind::Brir, JobStatus::Running));
     let (job, events) = follow(operations, &job.job_id);
@@ -115,7 +118,9 @@ fn typed_and_json_brir_requests_do_the_same_work() {
     let dir = text(&typed.0);
     let options = RecoveryOptions::default();
     let plan = operations.plan_output_recovery(&dir, &options).unwrap();
-    let job = operations.start_output_recovery(&dir, options).unwrap();
+    let job = operations
+        .start_output_recovery(&dir, options, &CancelToken::new())
+        .unwrap();
     let (job, _) = follow(operations, &job.job_id);
     let Some(JobResult::OutputRecovery(result)) = job.result else {
         panic!("{:?} {:?}", job.result, job.error);
@@ -171,7 +176,9 @@ fn typed_brir_requests_pass_the_request_rules() {
         let mut request = BrirRequest::default();
         request.config.dir_path = Some(text(&temp.0));
         change(&mut request);
-        let error = operations.start_brir(request).unwrap_err();
+        let error = operations
+            .start_brir(request, &CancelToken::new())
+            .unwrap_err();
         assert!(error.code == code, "{error:?}");
         assert_eq!(
             error.details,
@@ -181,7 +188,7 @@ fn typed_brir_requests_pass_the_request_rules() {
     assert!(operations.active_job().is_none());
 
     let error = operations
-        .start_output_recovery(" ", RecoveryOptions::default())
+        .start_output_recovery(" ", RecoveryOptions::default(), &CancelToken::new())
         .unwrap_err();
     assert!(error.code == ErrorCode::InvalidRequest);
     let error = operations
@@ -192,10 +199,13 @@ fn typed_brir_requests_pass_the_request_rules() {
         ServiceErrorCode::Recovery(RecoveryErrorCode::NoRecoverySource)
     );
     let error = operations
-        .start_update(UpdateRequest {
-            latest_version: " ".into(),
-            download_url: String::new(),
-        })
+        .start_update(
+            UpdateRequest {
+                latest_version: " ".into(),
+                download_url: String::new(),
+            },
+            &CancelToken::new(),
+        )
         .unwrap_err();
     assert_eq!(error.message, "latest_version is required.");
 }
@@ -302,14 +312,19 @@ fn typed_recording_requests_pass_the_request_rules() {
         let mut options = request();
         change(&mut options);
         assert_eq!(
-            operations.start_recording(options).unwrap_err().message,
+            operations
+                .start_recording(options, &CancelToken::new())
+                .unwrap_err()
+                .message,
             message
         );
     }
 
     let mut wide = request();
     wide.source = sweep("5.1", &["FL", "FR", "FC"]);
-    let error = operations.start_recording(wide.clone()).unwrap_err();
+    let error = operations
+        .start_recording(wide.clone(), &CancelToken::new())
+        .unwrap_err();
     assert!(error.code == ErrorCode::ConfirmationRequired);
     assert!(matches!(error.confirmation.as_deref(),
         Some(Confirmation::OutputChannelsShort { available: 2, first: 3, missing, .. }) if missing == &["FC"]));
@@ -319,7 +334,7 @@ fn typed_recording_requests_pass_the_request_rules() {
     forced.channels = 2;
     assert_eq!(
         operations
-            .start_recording(forced)
+            .start_recording(forced, &CancelToken::new())
             .unwrap_err()
             .confirmation
             .as_deref(),
@@ -336,7 +351,9 @@ fn typed_recording_requests_pass_the_request_rules() {
         .resolve_recording_path(&dir, Mode::Speakers, wide.source.clone(), false)
         .unwrap();
     assert_eq!(place, text(&temp.0.join("n").join("FL,FR,FC.wav")));
-    let job = operations.start_recording(wide).unwrap();
+    let job = operations
+        .start_recording(wide, &CancelToken::new())
+        .unwrap();
     let (job, events) = follow(operations, &job.job_id);
     let error = job.error.unwrap();
     assert!(
@@ -380,15 +397,13 @@ fn quick_operations_answer_while_a_device_list_hangs() {
             Ok(json!({}))
         })
         .unwrap();
+    let request = || {
+        let source = sweep("stereo", &["FL", "FR"]);
+        RecordingOptions::new(Mode::Speakers, source, text(&temp.0))
+    };
     std::thread::scope(|scope| {
         let devices = scope.spawn(|| operations.list_audio_devices(None));
-        let recording = scope.spawn(|| {
-            operations.start_recording(RecordingOptions::new(
-                Mode::Speakers,
-                sweep("stereo", &["FL", "FR"]),
-                text(&temp.0),
-            ))
-        });
+        let recording = scope.spawn(|| operations.start_recording(request(), &CancelToken::new()));
         // Both are inside the backend now, waiting to be released.
         on_entered.recv().unwrap();
         on_entered.recv().unwrap();
@@ -417,6 +432,18 @@ fn quick_operations_answer_while_a_device_list_hangs() {
         follow(operations, &job.job_id).0.status,
         JobStatus::Cancelled
     );
+
+    // No job begins once its start has been withdrawn.
+    let withdrawn = CancelToken::new();
+    std::thread::scope(|scope| {
+        let recording = scope.spawn(|| operations.start_recording(request(), &withdrawn));
+        on_entered.recv().unwrap();
+        withdrawn.cancel();
+        release.send(()).unwrap();
+        let error = recording.join().unwrap().unwrap_err();
+        assert_eq!(error.message, "The start was withdrawn.");
+    });
+    assert!(operations.active_job().is_none());
     assert!(operations.job("missing").unwrap_err().code == ErrorCode::JobNotFound);
 }
 
@@ -600,10 +627,13 @@ fn typed_update_is_staged_and_applied() {
     assert!(error.code == ErrorCode::UpdateCheckFailed && error.retryable);
     assert!(operations.apply_pending_update().is_err());
     let job = operations
-        .start_update(UpdateRequest {
-            latest_version: " 9.0.0 ".into(),
-            download_url: String::new(),
-        })
+        .start_update(
+            UpdateRequest {
+                latest_version: " 9.0.0 ".into(),
+                download_url: String::new(),
+            },
+            &CancelToken::new(),
+        )
         .unwrap();
     let (job, _) = follow(&operations, &job.job_id);
     assert!(

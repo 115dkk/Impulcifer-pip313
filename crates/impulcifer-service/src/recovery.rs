@@ -55,7 +55,7 @@ impl From<RecoveryError> for ServiceError {
         Self::new(error.code, error.message, error.details, false)
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecoveryOptions {
     pub include_hangloose: bool,

@@ -1534,7 +1534,10 @@ fn typed_recording_ends_in_a_typed_result() {
     let mut options = RecordingOptions::new(Mode::Speakers, source, temp.0.to_str().unwrap());
     options.channel_order = ChannelOrder::Standard;
     options.confirm_warnings = true;
-    let id = operations.start_recording(options).unwrap().job_id;
+    let id = operations
+        .start_recording(options, &CancelToken::new())
+        .unwrap()
+        .job_id;
     let deadline = Instant::now() + Duration::from_secs(90);
     let job = loop {
         let job = operations.job(&id).unwrap();

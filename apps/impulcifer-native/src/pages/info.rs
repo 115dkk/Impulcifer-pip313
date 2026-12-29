@@ -13,19 +13,28 @@ use crate::theme::{self, Colors};
 use crate::updates::Updates;
 use crate::widgets::{self, rows};
 
-static LOGO: &[u8] = include_bytes!("../../../../logo/pulse-256.png");
+/// Drawn for each size, so that the thin lines survive in the small ones.
+static LOGOS: [(f32, &[u8]); 5] = [
+    (32.0, include_bytes!("../../../../logo/pulse-32.png")),
+    (48.0, include_bytes!("../../../../logo/pulse-48.png")),
+    (64.0, include_bytes!("../../../../logo/pulse-64.png")),
+    (128.0, include_bytes!("../../../../logo/pulse-128.png")),
+    (256.0, include_bytes!("../../../../logo/pulse-256.png")),
+];
 
-/// The mark of the app, decoded once.
-pub fn logo(size: Pixels, cx: &mut App) -> Img {
-    struct Logo(Arc<Image>);
-    impl Global for Logo {}
-    if !cx.has_global::<Logo>() {
-        let image = Image::from_bytes(ImageFormat::Png, LOGO.to_vec());
-        cx.set_global(Logo(Arc::new(image)));
+/// The mark of the app, from the smallest picture that has the pixels for it.
+pub fn logo(size: Pixels, window: &Window, cx: &mut App) -> Img {
+    struct Logos([Arc<Image>; LOGOS.len()]);
+    impl Global for Logos {}
+    if !cx.has_global::<Logos>() {
+        let decoded =
+            LOGOS.map(|(_, png)| Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())));
+        cx.set_global(Logos(decoded));
     }
-    img(Arc::clone(&cx.global::<Logo>().0))
-        .size(size)
-        .flex_none()
+    let pixels = f32::from(size) * window.scale_factor();
+    let fits = LOGOS.iter().position(|(side, _)| *side >= pixels);
+    let image = &cx.global::<Logos>().0[fits.unwrap_or(LOGOS.len() - 1)];
+    img(Arc::clone(image)).size(size).flex_none()
 }
 
 const CONTRIBUTORS: [(&str, &str); 4] = [
@@ -69,7 +78,7 @@ impl Info {
         page
     }
 
-    pub fn parts(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Parts {
+    pub fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Parts {
         Parts {
             title: t(cx, "studio_info_title"),
             subtitle: t(cx, "studio_info_subtitle"),
@@ -79,7 +88,7 @@ impl Info {
                 Card {
                     title: t(cx, "section_about"),
                     aside: None,
-                    body: self.about_card(cx),
+                    body: self.about_card(window, cx),
                 },
                 Card {
                     title: t(cx, "section_contributors"),
@@ -109,7 +118,7 @@ impl Info {
         }
     }
 
-    fn about_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn about_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = Colors::get(cx).muted;
         let updates = self.updates.read(cx);
         let checking = updates.is_checking();
@@ -138,7 +147,7 @@ impl Info {
             .items_start()
             .py(theme::SPACE_3)
             .gap(theme::SPACE_5)
-            .child(logo(px(72.0), cx))
+            .child(logo(px(72.0), window, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -207,15 +216,9 @@ impl Info {
             ("label_runtime", runtime("toolchain")),
             ("label_shell", runtime("shell")),
         ];
-        let cells = facts.map(|(key, value)| fact(label(cx, key), widgets::code(value, cx), cx));
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .items_start()
-            .py(theme::SPACE_2)
-            .gap_x(theme::SPACE_6)
-            .children(cells)
-            .into_any_element()
+        let cells =
+            facts.map(|(key, value)| widgets::fact(label(cx, key), widgets::code(value, cx), cx));
+        widgets::facts(cells).py(theme::SPACE_2).into_any_element()
     }
 
     fn links_card(&self, cx: &App) -> AnyElement {
@@ -238,18 +241,6 @@ impl Info {
         });
         rows(lines, cx).into_any_element()
     }
-}
-
-/// A name and its value; two of them share a line where there is room.
-fn fact(name: SharedString, value: Div, cx: &App) -> Div {
-    h_flex()
-        .flex_1()
-        .min_w(px(280.0))
-        .py(px(5.0))
-        .gap(theme::SPACE_3)
-        .justify_between()
-        .child(widgets::muted(name, cx).flex_none())
-        .child(value.min_w_0().text_right())
 }
 
 fn contributors_card(cx: &App) -> AnyElement {

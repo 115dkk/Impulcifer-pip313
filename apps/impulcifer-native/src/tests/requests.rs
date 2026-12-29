@@ -52,9 +52,7 @@ impl Screen<'_> {
 
     /// Lets what is asked after a pause in typing come back.
     fn answered(&mut self) {
-        let pause = Duration::from_millis(300);
-        self.cx.executor().advance_clock(pause);
-        self.cx.run_until_parked();
+        self.pause();
         assert!(!self.page(|page, _, _| page.is_asking()));
     }
 }
@@ -219,7 +217,7 @@ async fn the_same_choices_make_the_request_of_the_tauri_page(cx: &mut TestAppCon
         ("dir_path", &folder),
         ("test_signal", "manual"),
         ("test_signal_seconds", "5.5"),
-        ("test_signal_rate", "44100"),
+        ("test_signal_rate", "44100.9"),
         ("plot", "true"),
         ("room_mode", "tuning2"),
         ("room_tuning2_mode", "custom"),
@@ -272,7 +270,7 @@ async fn the_same_choices_make_the_request_of_the_tauri_page(cx: &mut TestAppCon
         ("interactive_plots", "true"),
         ("vbass", "true"),
         ("vbass_mode", "manual"),
-        ("vbass_freq", "120"),
+        ("vbass_freq", "120.9"),
         ("vbass_target", "harman"),
         ("vbass_hp", "20"),
         ("vbass_polarity", "invert"),
@@ -360,6 +358,51 @@ fn an_unchanged_assignment_is_the_one_of_the_service() {
             assert_eq!(assigned.problem(&file), None, "{path} {purpose:?}");
         }
     }
+}
+
+/// Putting a file away for a moment does not undo the work of assigning it.
+#[gpui_kit::test]
+async fn an_assignment_outlives_its_file_being_put_away(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    let [file, other] = ["first", "second"].map(|name| {
+        let path = screen.home.path().join(name).with_extension("liveproject");
+        std::fs::write(&path, measurement_file::dirac_project(48_000)).unwrap();
+        path.to_str().unwrap().to_owned()
+    });
+    let folder = screen.home.path().to_str().unwrap().to_owned();
+    let map = |screen: &mut Screen| {
+        screen.answered();
+        let request = screen.page(|page, _, cx| page.request(cx).ok().unwrap());
+        request.config.headphone_measurement_map
+    };
+    screen.put(&[
+        ("dir_path", &folder),
+        ("headphone_source", "file"),
+        ("headphone_measurement_file", &file),
+    ]);
+    let automatic = map(&mut screen);
+    screen.page(|page, window, cx| {
+        let (file, mut swapped) = page.assignment(Purpose::Headphones).unwrap();
+        swapped.cups.reverse();
+        page.assign(file, swapped, window, cx);
+    });
+    let own = map(&mut screen);
+    assert_ne!(own, automatic);
+
+    for [away, back] in [
+        [
+            ("do_headphone_compensation", "false"),
+            ("do_headphone_compensation", "true"),
+        ],
+        [("headphone_source", "folder"), ("headphone_source", "file")],
+    ] {
+        screen.put(&[away]);
+        screen.answered();
+        screen.put(&[back]);
+        assert_eq!(map(&mut screen), own, "{back:?}");
+    }
+    screen.put(&[("headphone_measurement_file", &other)]);
+    assert_eq!(map(&mut screen), automatic, "of another file");
 }
 
 fn recorder<R>(
@@ -492,10 +535,44 @@ async fn a_guided_step_counts_down_and_records_its_speakers(cx: &mut TestAppCont
         "{}",
         result.record_path
     );
+    // Its own card shows what the checks said, not the one of the recording too.
+    assert_eq!(recorder(&mut screen, |page, _, cx| page.notes(cx)), 0);
     // The stand-in ears hear it at 30°, so the step has to be recorded again and
     // stays.
     assert!(!result.checks.is_empty());
     screen.cx.run_until_parked();
     let step = screen.read(|shell, cx| shell.recorder().read(cx).guided_step());
     assert_eq!(step, 2);
+}
+
+/// The countdown gives time to change things on the page, and a plan can be
+/// chosen while a recording runs. Neither is about the recording under way.
+#[gpui_kit::test]
+async fn a_recording_stays_the_one_it_was_started_as(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(40.0), "en", cx).await;
+    screen.go(Page::Recorder);
+    screen.ask_to_record();
+    screen.click("confirm");
+    screen.choose("recording-method", "down", 2);
+    screen.wait_for_job(JobStatus::Succeeded);
+    let checked = recorder(&mut screen, |page, _, cx| page.notes(cx));
+    assert!(checked > 0, "its checks went to the plan");
+
+    screen.click("record-step");
+    let elsewhere = screen.home.path().join("elsewhere");
+    recorder(&mut screen, |page, window, cx| {
+        let folder = elsewhere.to_str().unwrap().to_owned();
+        crate::form::enter(page.folder(), folder, window, cx);
+    });
+    for _ in 0..8 {
+        screen.cx.executor().advance_clock(Duration::from_secs(1));
+        screen.cx.run_until_parked();
+    }
+    screen.wait_for_job(JobStatus::Succeeded);
+    let result = screen.read(|shell, cx| shell.job(cx).unwrap().view.result.clone());
+    let Some(JobResult::Recording(result)) = result else {
+        panic!("no recording")
+    };
+    let folder = screen.home.path().join("recordings");
+    assert_eq!(result.record_dir, folder.to_str().unwrap());
 }
