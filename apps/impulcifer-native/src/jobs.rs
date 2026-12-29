@@ -390,7 +390,7 @@ pub fn kind_name(kind: JobKind, cx: &App) -> SharedString {
         cx,
         match kind {
             JobKind::Recording => "dialog_recording_title",
-            JobKind::Brir => "dialog_processing_title",
+            JobKind::Brir => "studio_processing_title",
             JobKind::OutputRecovery => "dialog_recovery_title",
             JobKind::Update => "job_kind_update",
         },

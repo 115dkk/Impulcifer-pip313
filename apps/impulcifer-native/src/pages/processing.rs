@@ -165,8 +165,7 @@ impl Processing {
 
 /// What the switch of a group says, and what it does.
 fn fold_label(fold: &Fold, cx: &App) -> Label {
-    let about: Vec<_> = fold.about.into_iter().chain(["hint_group_off"]).collect();
-    Label::new(fold.id, t(cx, fold.label)).help(Help::of(&about, cx))
+    Label::new(fold.id, t(cx, fold.label)).help(Help::of(fold.about.as_slice(), cx))
 }
 
 /// Whether nothing but a caption inside the field names an option on the line of
