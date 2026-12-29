@@ -399,7 +399,16 @@ async fn only_the_plan_of_now_can_be_restored(cx: &mut TestAppContext) {
     screen.press("restore");
     assert_eq!(screen.busy(), None);
     screen.pause();
-    screen.click("restore");
+    // Closed when it has begun and the service has not said so yet: the app waits
+    // for the files.
+    screen.press("restore");
+    let begun = folder.path().join("Hangloose");
+    while screen.registry.active().is_none() && !begun.exists() {
+        assert!(screen.cx.executor().tick());
+    }
+    assert!(!screen.close());
+    screen.press("confirm");
+    assert!(screen.read(|shell, _| shell.is_closing()));
     screen.wait_for_job(JobStatus::Succeeded);
     let result = screen.read(|shell, cx| shell.job(cx).unwrap().view.result.clone());
     let Some(JobResult::OutputRecovery(result)) = result else {

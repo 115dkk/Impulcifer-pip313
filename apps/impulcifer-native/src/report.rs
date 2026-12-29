@@ -290,7 +290,13 @@ fn alignment(report: &Alignment, cx: &App) -> AnyElement {
     };
     let offset = report.common_offset_us;
     let offset = or_dash(offset.map(|us| format!("{} µs", signed(us as f64, 0))));
+    let mode = match report.mode.as_str() {
+        "symmetric" => "option_itd_mode_symmetric",
+        "model" => "option_itd_mode_model",
+        _ => "option_itd_mode_off",
+    };
     let mut facts = vec![
+        fact(label(cx, "label_itd_mode"), words(t(cx, mode)), cx),
         fact(label(cx, "label_itd_yaw"), yaw, cx),
         fact(label(cx, "label_itd_offset"), code(offset, cx), cx),
         number(

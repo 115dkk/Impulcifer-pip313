@@ -40,6 +40,8 @@ pub enum JobNews {
     /// The first sweep of a recording plays.
     Playing,
     Ended(JobKind),
+    /// A start was withdrawn before a job began.
+    Withdrawn,
 }
 
 /// A job that the service has been asked for and has not answered about yet.
@@ -136,7 +138,10 @@ impl Jobs {
                 }
                 Some(Ok(()))
             }
-            Err(_) if withdrawn => None,
+            Err(_) if withdrawn => {
+                cx.emit(JobNews::Withdrawn);
+                None
+            }
             Err(error) => Some(Err(error)),
         }
     }

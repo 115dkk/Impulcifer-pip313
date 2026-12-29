@@ -52,7 +52,7 @@ source venv/bin/activate        # Windows에서는 venv\Scripts\activate
 pip install impulcifer-py313
 ```
 
-`uv`를 쓴다면 `uv pip install impulcifer-py313`으로 설치할 수 있습니다. 설치하면 `impulcifer` 명령과 Python API(`import impulcifer`)를 쓸 수 있고, `impulcifer_gui`로 앱 화면을 띄울 수 있습니다. `impulcifer_gui`는 처음 실행할 때 같은 버전의 앱(Windows 19 MiB, macOS 17 MiB, Linux 93 MiB)을 GitHub Releases에서 받아 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다.
+`uv`를 쓴다면 `uv pip install impulcifer-py313`으로 설치할 수 있습니다. 설치하면 `impulcifer` 명령과 Python API(`import impulcifer`)를 쓸 수 있고, `impulcifer_gui`로 앱 화면을 띄울 수 있습니다. `impulcifer_gui`는 처음 실행할 때 같은 버전의 앱(Windows 34 MiB, macOS 17 MiB, Linux 93 MiB)을 GitHub Releases에서 받아 릴리스의 SHA256SUMS.txt로 확인한 뒤 사용자 캐시에 두고 실행합니다. 그래서 처음 한 번은 인터넷에 연결돼 있어야 하고, 그다음부터는 받은 앱을 바로 실행합니다. 받은 앱은 릴리스 앱과 같은 프로그램이므로 녹음도 할 수 있습니다.
 
 ### 2.x를 계속 쓰려면
 
