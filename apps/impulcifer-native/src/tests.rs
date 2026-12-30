@@ -24,6 +24,7 @@ use tempfile::TempDir;
 use crate::desk::{Desk, JobKind, JobResult, JobStatus, Skin, ThemeChoice};
 use crate::options;
 use crate::pages::Page;
+use crate::pages::settings::Chosen;
 use crate::shell::Shell;
 
 mod requests;
@@ -218,10 +219,16 @@ async fn a_recording_and_every_input_outlive_skin_theme_and_language(cx: &mut Te
     });
     let id = screen.read(|shell, cx| shell.job(cx).unwrap().view.job_id.clone());
 
-    screen.go(Page::Settings);
-    screen.choose("skin", "down", 1);
-    screen.choose("theme", "down", 1);
-    screen.choose("language", "down", 1);
+    // The dialog of the recording is above the page, so not with the pointer.
+    screen.with(|shell, _, cx| {
+        let settings = shell.read(cx).settings().clone();
+        settings.update(cx, |_, cx| {
+            cx.emit(Chosen::Skin(Skin::Studio));
+            cx.emit(Chosen::Theme(ThemeChoice::Light));
+            cx.emit(Chosen::Language("ko"));
+        });
+    });
+    screen.cx.run_until_parked();
     let looks = screen.read(|shell, _| {
         let now = shell.preferences();
         (now.skin, now.theme, now.language.clone())
@@ -246,6 +253,7 @@ async fn a_recording_and_every_input_outlive_skin_theme_and_language(cx: &mut Te
     screen.wait("the recording going on", |shell, cx| {
         shell.job(cx).unwrap().view.progress > at
     });
+    assert!(screen.shows("job-sheet"));
     screen.click("cancel-job");
     screen.wait_for_job(JobStatus::Cancelled);
     let last = screen.read(|shell, cx| shell.job(cx).unwrap().view.job_id.clone());
@@ -307,8 +315,10 @@ async fn closing_the_window_during_a_job_asks_first(cx: &mut TestAppContext) {
 
     assert!(!screen.close());
     screen.cx.run_until_parked();
+    assert!(screen.shows("confirm") && screen.shows("job-sheet"));
     screen.click("cancel");
     assert_eq!(screen.job(), Some((JobKind::Recording, JobStatus::Running)));
+    assert!(screen.shows("job-sheet"), "the dialog of the job is gone");
 
     // The menu of macOS asks too, whatever has the focus.
     screen.with(|_, window, cx| {
@@ -321,6 +331,69 @@ async fn closing_the_window_during_a_job_asks_first(cx: &mut TestAppContext) {
     screen.cx.run_until_parked();
     screen.click("confirm");
     screen.wait_for_job(JobStatus::Cancelled);
+}
+
+/// It comes with the press on start and stays: nothing puts it away while the
+/// job runs, and the person closes it after the end. The page brings it back.
+#[gpui_kit::test]
+async fn the_dialog_of_a_job_stays_until_it_is_closed_after_the_end(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(8.0), "en", cx).await;
+    screen.ask_to_record();
+    screen.press("confirm");
+    assert_eq!(screen.job(), None);
+    assert!(screen.shows("job-sheet") && screen.shows("cancel-job"));
+    screen.wait_for_job(JobStatus::Running);
+    let escape = |screen: &mut Screen| {
+        screen.with(|_, window, cx| window.press("escape", cx));
+        screen.cx.run_until_parked();
+        screen.shows("job-sheet")
+    };
+    assert!(escape(&mut screen), "Escape put a running job away");
+    assert!(!screen.shows("close-job"));
+    screen.wait_for_job(JobStatus::Succeeded);
+    assert!(screen.shows("close-job"));
+    assert!(!escape(&mut screen));
+
+    screen.click("show-result");
+    screen.click("close-job");
+    assert!(!screen.shows("job-sheet"));
+
+    // A start that the service refuses says so there as well.
+    screen.go(Page::Processing);
+    screen.put(&[("dir_path", "no such folder")]);
+    screen.click("generate-brir");
+    screen.wait("the refusal", |shell, cx| {
+        let jobs = shell.jobs().read(cx);
+        jobs.refused(JobKind::Brir).is_some()
+    });
+    assert!(screen.shows("close-job"));
+}
+
+/// The mark after a label shows what there is to know under the pointer and when
+/// the keyboard reaches it.
+#[gpui_kit::test]
+async fn an_explanation_opens_for_the_pointer_and_the_keyboard(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(StandIn::new(1.0), "en", cx).await;
+    let mark = ElementId::from((ElementId::from("recording-method"), "help"));
+    let tip = ElementId::from((mark.clone(), "tip"));
+    let shown = |window: &mut Window| window.try_find(tip.clone()).is_some();
+    screen.with(|_, window, cx| {
+        assert!(!shown(window));
+        window.hover(mark.clone(), cx);
+        window.render_frame(cx);
+        assert!(shown(window), "not under the pointer");
+        window.hover("record-folder", cx);
+        window.render_frame(cx);
+        assert!(!shown(window), "still there");
+    });
+    let reached = (0..60).any(|_| {
+        screen.with(|_, window, cx| {
+            window.press("tab", cx);
+            window.render_frame(cx);
+            shown(window)
+        })
+    });
+    assert!(reached, "the keyboard does not reach it");
 }
 
 /// Listing the devices can take long, and a start waits for it. Here nothing of
@@ -517,14 +590,8 @@ async fn the_target_of_a_recording_follows_the_folder_that_was_picked(cx: &mut T
     assert!(landing.contains("second"), "{landing}");
 }
 
-/// A key that is missing would stand on the screen as it is.
-#[test]
-fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
-    // A name in one of these calls is one of the service's.
-    let shape = r#"(\b(?:text|seconds|get)\()?"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)""#;
-    let shape = regex::Regex::new(shape).unwrap();
-    let placeholder = regex::Regex::new(r"\{([a-z_]+)\}").unwrap();
-    let mut named = BTreeSet::new();
+fn sources() -> Vec<(String, String)> {
+    let mut sources = Vec::new();
     let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -535,11 +602,46 @@ fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
                 folders.push(path);
             } else {
                 let source = std::fs::read_to_string(&path).unwrap();
-                let found = shape.captures_iter(&source);
-                let found = found.filter(|found| found.get(1).is_none());
-                named.extend(found.map(|found| found[2].to_owned()));
+                sources.push((path.to_string_lossy().into_owned(), source));
             }
         }
+    }
+    sources
+}
+
+/// Explanations go through `Help`, which only a tooltip can show. A text that is
+/// looked up by itself would stand on the page.
+#[test]
+fn no_page_draws_an_explanation_outside_a_tooltip() {
+    // What a choice of the person does to it: they warn, and only then.
+    let warnings = [
+        "hint_room_tuning2_high_needs_facts",
+        "tooltip_remove_silent_channels",
+    ];
+    let drawn =
+        r#"\bt\(\s*cx,\s*"((?:hint|tooltip|about)_[a-z0-9_]+|[a-z_]+_(?:hint|desc|tooltip))""#;
+    let drawn = regex::Regex::new(drawn).unwrap();
+    let mut found = Vec::new();
+    for (path, source) in sources() {
+        let keys = drawn.captures_iter(&source).map(|key| key[1].to_owned());
+        let keys = keys.filter(|key| !warnings.contains(&key.as_str()));
+        found.extend(keys.map(|key| format!("{path}: {key}")));
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A key that is missing would stand on the screen as it is.
+#[test]
+fn every_text_of_the_screen_is_in_the_catalogue_of_every_language() {
+    // A name in one of these calls is one of the service's.
+    let shape = r#"(\b(?:text|seconds|get)\()?"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)""#;
+    let shape = regex::Regex::new(shape).unwrap();
+    let placeholder = regex::Regex::new(r"\{([a-z_]+)\}").unwrap();
+    let mut named = BTreeSet::new();
+    for (_, source) in sources() {
+        let found = shape.captures_iter(&source);
+        let found = found.filter(|found| found.get(1).is_none());
+        named.extend(found.map(|found| found[2].to_owned()));
     }
     let english = catalog("en").strings;
     // The other names in the code: options of the job and gaps in a text.

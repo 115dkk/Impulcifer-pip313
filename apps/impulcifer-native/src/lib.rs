@@ -3,8 +3,8 @@
 #![cfg(not(target_os = "android"))]
 
 //! The native screen on GPUI (ADR 0024). `desk` is the only way to the service
-//! and works beside the thread that draws; `shell` holds the pages, and `skins`
-//! arranges what they are made of.
+//! and works beside the thread that draws; `shell` holds the pages, `skins`
+//! arranges what they are made of, and `sheet` is the dialog of a job.
 
 mod confirm;
 mod data_dir;
@@ -16,6 +16,7 @@ mod options;
 mod pages;
 mod problem;
 mod report;
+mod sheet;
 mod shell;
 mod skins;
 mod strings;
@@ -48,7 +49,17 @@ const SMALLEST_WINDOW: Size<Pixels> = Size {
     height: px(560.0),
 };
 
-gpui_kit::assets::icon_assets!(PageIcons, [SlidersHorizontal, RotateCcw, X, RefreshCw]);
+gpui_kit::assets::icon_assets!(
+    PageIcons,
+    [
+        SlidersHorizontal,
+        RotateCcw,
+        X,
+        RefreshCw,
+        CircleCheck,
+        CircleX
+    ]
+);
 
 /// The icons the Kit's own controls use, and those of the pages.
 struct Icons;
@@ -131,7 +142,7 @@ async fn get_ready(
         let dark = theme::is_dark(preferences.theme, cx.window_appearance());
         cx.set_global(Strings(Arc::new(language.words)));
         shell::set_menus(cx);
-        theme::apply(dark, &preferences.language, cx);
+        theme::apply(dark, preferences.skin, &preferences.language, cx);
     });
     Ok((boot, preferences))
 }

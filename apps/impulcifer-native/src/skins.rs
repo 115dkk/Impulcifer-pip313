@@ -1,25 +1,37 @@
-//! The two arrangements of the pages. A skin is given what stands on the page and
-//! holds nothing itself: `Stable` puts tabs above and the actions below, `Studio`
-//! a sidebar beside and the actions into the head of the page.
+//! The two arrangements of the pages, after the two of 2.x. A skin is given what
+//! stands on the page and holds nothing itself. `Stable` is one panel with the
+//! tabs on its upper edge, flat sections in it and the main action at its foot;
+//! `Studio` has a sidebar, the main action in the head of the page, and numbered
+//! cards with a tile for each step.
 
-use gpui_kit::component::tab::{Tab, TabBar};
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::desk::Skin;
 use crate::pages::info::logo;
 use crate::pages::{Card, Page, Parts};
 use crate::shell::Shell;
 use crate::strings::t;
 use crate::theme::{self, Colors};
-use crate::widgets;
+use crate::widgets::{self, Label, Strip, TabItem};
 
 /// The window's own strip at the top, which the shell lays over both skins.
 pub const TITLE_BAR: Pixels = px(34.0);
-const HEADER: Pixels = px(72.0);
-const SIDEBAR: Pixels = px(200.0);
+const HEADER: Pixels = px(66.0);
+const SIDEBAR: Pixels = px(196.0);
+/// The tabs of Stable stand half on the panel and half above it.
+const TABS: Pixels = px(34.0);
+const ABOVE_TABS: Pixels = px(10.0);
 /// Lines of a form longer than this are hard to follow from label to control.
 const PAGE_WIDTH: Pixels = px(880.0);
+/// Below this width the options of a step are not moved in, and there is less
+/// room beside everything else.
+const ROOMY: Pixels = px(940.0);
 
 /// Room for the buttons macOS puts into the corner.
 fn corner() -> Pixels {
@@ -29,6 +41,16 @@ fn corner() -> Pixels {
         theme::SPACE_5
     }
 }
+
+fn heading(text: SharedString) -> Div {
+    div()
+        .text_size(theme::TEXT_HEADING)
+        .line_height(px(22.0))
+        .font_weight(theme::TITLE)
+        .child(text)
+}
+
+// ---- Stable
 
 pub fn stable(
     parts: Parts,
@@ -44,52 +66,58 @@ pub fn stable(
         .flex_none()
         .pl(corner())
         .gap(theme::SPACE_3)
-        .bg(c.band)
-        .child(logo(px(32.0), window, cx))
+        .bg(c.panel)
+        .child(logo(px(36.0), window, cx))
         .child(
             v_flex()
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(theme::TEXT_PAGE)
-                        .line_height(px(26.0))
+                        .text_size(px(22.0))
+                        .line_height(px(28.0))
                         .font_weight(theme::TITLE)
                         .child("Impulcifer"),
                 )
                 .child(widgets::muted(t(cx, "app_subtitle"), cx)),
         );
     let at = Page::ALL.iter().position(|known| *known == page);
-    let tabs = TabBar::new("pages")
-        .segmented()
-        .selected_index(at.unwrap_or(0))
-        .children(Page::ALL.map(|page| Tab::new().label(page.name(cx))))
-        .on_click(cx.listener(|shell, at: &usize, _, cx| shell.go(Page::ALL[*at], cx)));
-    let cards = parts.cards.into_iter().map(|card| {
+    let items = Page::ALL.map(|page| TabItem {
+        id: (ElementId::from(page.id()), "tab").into(),
+        name: page.name(cx),
+        icon: Some(page.icon()),
+        on: None,
+    });
+    let go = cx.listener(|shell, at: &usize, _, cx| shell.go(Page::ALL[*at], cx));
+    let tabs = widgets::tabs("pages", items.into(), at.unwrap_or(0), Strip::Pages, go, cx);
+    let aside = side_room(window);
+    let sections = parts.cards.into_iter().map(|card| {
         let Card { title, aside, body } = card;
-        frame(cx)
-            .px(theme::SPACE_5)
+        v_flex()
+            .w_full()
+            .flex_none()
+            .gap(theme::SPACE_3)
             .child(
                 h_flex()
                     .w_full()
-                    .h(px(44.0))
+                    .min_h(px(24.0))
                     .justify_between()
                     .child(heading(title))
                     .children(aside),
             )
-            .child(div().w_full().pb(theme::SPACE_1).child(body))
+            .child(body)
             .into_any_element()
     });
-    let cards: Vec<_> = cards.collect();
-    let foot = (!parts.actions.is_empty()).then(|| {
+    let sections: Vec<_> = sections.collect();
+    let foot = parts.main.map(|main| {
         v_flex()
             .w_full()
+            .max_w(PAGE_WIDTH)
+            .mx_auto()
             .flex_none()
-            .px(theme::SPACE_5)
-            .py(theme::SPACE_3)
+            .px(aside)
+            .pt(theme::SPACE_3)
+            .pb(theme::SPACE_4)
             .gap(theme::SPACE_3)
-            .border_t_1()
-            .border_color(c.hairline)
-            .bg(c.band)
             .children(
                 parts
                     .trouble
@@ -100,30 +128,55 @@ pub fn stable(
                 h_flex()
                     .w_full()
                     .flex_wrap()
-                    .justify_end()
                     .gap(theme::SPACE_2)
-                    .children(parts.actions),
+                    .children(parts.others)
+                    .child(main.flex_1().min_w(px(200.0))),
             )
     });
+    let panel = v_flex()
+        .size_full()
+        .rounded(theme::RADIUS_CARD)
+        .bg(c.panel)
+        .pt(TABS / 2.0 + theme::SPACE_1)
+        .child(scrolling(page, scroll, sections, px(30.0), aside))
+        .children(foot);
     v_flex()
         .size_full()
+        .bg(c.window)
         .child(header)
         .child(
-            h_flex()
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
                 .w_full()
-                .flex_none()
-                .justify_center()
-                .px(theme::SPACE_5)
-                .pb(theme::SPACE_3)
-                .bg(c.band)
-                .border_b_1()
-                .border_color(c.hairline)
-                .child(tabs),
+                .px(theme::SPACE_4)
+                .pt(ABOVE_TABS + TABS / 2.0)
+                .pb(theme::SPACE_4)
+                .child(panel)
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top(ABOVE_TABS)
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .child(tabs),
+                ),
         )
-        .child(scrolling(page, scroll, cards, window, cx))
-        .children(foot)
         .into_any_element()
 }
+
+/// Space at both sides of what is on the panel.
+fn side_room(window: &Window) -> Pixels {
+    if window.viewport_size().width < ROOMY {
+        theme::SPACE_6
+    } else {
+        px(40.0)
+    }
+}
+
+// ---- Studio
 
 pub fn studio(
     parts: Parts,
@@ -134,6 +187,11 @@ pub fn studio(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let c = Colors::get(cx).clone();
+    let (aside, inside) = if window.viewport_size().width < ROOMY {
+        (theme::SPACE_3, theme::SPACE_3)
+    } else {
+        (theme::SPACE_5, theme::SPACE_4)
+    };
     let brand = h_flex()
         .w_full()
         .pt(if cfg!(target_os = "macos") {
@@ -141,65 +199,64 @@ pub fn studio(
         } else {
             theme::SPACE_4
         })
-        .px(theme::SPACE_3)
+        .px(theme::SPACE_2)
         .pb(theme::SPACE_4)
         .gap(px(10.0))
-        .child(logo(px(28.0), window, cx))
+        .child(logo(px(30.0), window, cx))
         .child(
             v_flex()
                 .child(heading("Impulcifer".into()))
                 .child(widgets::code(format!("v{version}"), cx).text_color(c.muted)),
         );
     let pages: Vec<_> = Page::ALL
-        .map(|item| nav_item(item, item == page, &c, cx))
-        .into();
+        .into_iter()
+        .enumerate()
+        .map(|(at, item)| nav_item(at, item, item == page, &c, cx))
+        .collect();
     let sidebar = v_flex()
         .w(SIDEBAR)
         .h_full()
         .flex_none()
-        .bg(c.band)
-        .border_r_1()
-        .border_color(c.hairline)
+        .px(px(10.0))
+        .bg(c.window)
         .child(brand)
+        .child(div().w_full().h(px(1.0)).flex_none().bg(c.line))
         .child(
-            v_flex()
-                .id("pages")
-                .role(Role::TabList)
+            Tabs::new("pages")
+                .axis(Axis::Vertical)
+                .flex()
+                .flex_col()
                 .w_full()
-                .px(theme::SPACE_2)
-                .gap(px(2.0))
+                .pt(theme::SPACE_3)
+                .gap(px(4.0))
                 .children(pages),
         );
     let cards = parts.cards.into_iter().enumerate().map(|(at, card)| {
-        let Card { title, aside, body } = card;
-        let number = div()
-            .px(px(6.0))
-            .rounded(px(3.0))
-            .bg(c.hover)
-            .child(widgets::code(format!("{:02}", at + 1), cx).text_color(c.muted));
-        frame(cx)
+        let number = h_flex()
+            .h(px(24.0))
+            .px(px(7.0))
+            .flex_none()
+            .rounded(px(5.0))
+            .bg(c.accent_soft)
+            .child(widgets::code(format!("{:02}", at + 1), cx).text_color(c.ink));
+        v_flex()
+            .w_full()
+            .flex_none()
+            .rounded(theme::RADIUS_CARD)
+            .bg(c.card)
             .child(
                 h_flex()
                     .w_full()
-                    // The frame's own corners, one hairline further in.
-                    .rounded_t(theme::RADIUS_CARD - px(1.0))
+                    .rounded_t(theme::RADIUS_CARD)
                     .min_h(px(44.0))
-                    .px(theme::SPACE_4)
+                    .px(inside)
                     .gap(px(10.0))
-                    .bg(c.plate)
-                    .border_b_1()
-                    .border_color(c.hairline)
+                    .bg(c.raised)
                     .child(number)
-                    .child(div().flex_1().min_w_0().child(heading(title)))
-                    .children(aside),
+                    .child(div().flex_1().min_w_0().child(heading(card.title)))
+                    .children(card.aside),
             )
-            .child(
-                div()
-                    .w_full()
-                    .px(theme::SPACE_4)
-                    .py(theme::SPACE_1)
-                    .child(body),
-            )
+            .child(div().w_full().p(inside).child(card.body))
             .into_any_element()
     });
     let cards: Vec<_> = cards.collect();
@@ -209,7 +266,7 @@ pub fn studio(
         .mx_auto()
         .flex_none()
         .pt(TITLE_BAR)
-        .px(theme::SPACE_5)
+        .px(aside)
         .pb(theme::SPACE_3)
         .gap(theme::SPACE_3)
         .child(
@@ -220,11 +277,12 @@ pub fn studio(
                 .child(
                     v_flex()
                         .flex_1()
-                        .min_w(px(240.0))
+                        .min_w(px(200.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_size(theme::TEXT_PAGE)
-                                .line_height(px(28.0))
+                                .line_height(px(32.0))
                                 .font_weight(theme::TITLE)
                                 .child(parts.title),
                         )
@@ -235,7 +293,8 @@ pub fn studio(
                         .flex_none()
                         .flex_wrap()
                         .gap(theme::SPACE_2)
-                        .children(parts.actions),
+                        .children(parts.others)
+                        .children(parts.main),
                 ),
         )
         .children(
@@ -247,6 +306,7 @@ pub fn studio(
     h_flex()
         .size_full()
         .items_start()
+        .bg(c.panel)
         .child(sidebar)
         .child(
             v_flex()
@@ -254,63 +314,46 @@ pub fn studio(
                 .min_w_0()
                 .h_full()
                 .child(head)
-                .child(scrolling(page, scroll, cards, window, cx)),
+                .child(scrolling(page, scroll, cards, theme::SPACE_4, aside)),
         )
         .into_any_element()
 }
 
-fn nav_item(page: Page, chosen: bool, c: &Colors, cx: &mut Context<Shell>) -> AnyElement {
-    let ring = c.accent_ink;
-    let (ink, icon_ink) = if chosen {
-        (c.text, c.accent_ink)
-    } else {
-        (c.text_soft, c.muted)
-    };
+fn nav_item(
+    at: usize,
+    page: Page,
+    chosen: bool,
+    c: &Colors,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (ring, hover) = (c.ink, c.hover);
     let name = page.name(cx);
-    h_flex()
-        .id(page.id())
-        .role(Role::Tab)
-        .aria_label(name.clone())
-        .aria_selected(chosen)
-        .tab_index(0)
-        .test_support()
+    Tab::new((ElementId::from(page.id()), "tab"))
+        .selected(chosen)
+        .set_position(at + 1, Page::ALL.len())
+        .accessibility_label(name.clone())
+        .on_click(cx.listener(move |shell, _, _, cx| shell.go(page, cx)))
         .w_full()
-        .h(px(36.0))
+        .h(px(38.0))
         .px(px(10.0))
         .gap(px(10.0))
+        .justify_start()
         .rounded(theme::RADIUS)
         .border_1()
         .border_color(transparent_black())
         .focus_visible(move |style| style.border_color(ring))
-        .text_color(ink)
         .text_size(theme::TEXT_UI)
-        .when(chosen, |item| item.bg(c.pressed).font_weight(theme::LABEL))
-        .when(!chosen, |item| {
-            let hover = c.hover;
-            item.hover(move |style| style.bg(hover))
-        })
-        .child(Icon::new(page.icon()).small().text_color(icon_ink))
-        .child(div().min_w_0().truncate().child(name))
-        .on_click(cx.listener(move |shell, _, _, cx| shell.go(page, cx)))
+        .font_weight(theme::LABEL)
+        .text_color(if chosen { c.text } else { c.text_soft })
+        .when(chosen, |item| item.bg(c.accent_soft))
+        .when(!chosen, |item| item.hover(move |style| style.bg(hover)))
+        .child(
+            Icon::new(page.icon())
+                .small()
+                .text_color(if chosen { c.ink } else { c.muted }),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name))
         .into_any_element()
-}
-
-fn heading(text: SharedString) -> Div {
-    div()
-        .text_size(theme::TEXT_HEADING)
-        .line_height(px(20.0))
-        .font_weight(theme::TITLE)
-        .child(text)
-}
-
-/// A card: a hairline frame without a fill of its own.
-fn frame(cx: &App) -> Div {
-    v_flex()
-        .w_full()
-        .flex_none()
-        .rounded(theme::RADIUS_CARD)
-        .border_1()
-        .border_color(Colors::get(cx).hairline)
 }
 
 /// The cards below each other, as far down as the person has scrolled.
@@ -318,8 +361,8 @@ fn scrolling(
     page: Page,
     scroll: &ScrollHandle,
     cards: Vec<AnyElement>,
-    _: &mut Window,
-    _: &mut App,
+    gap: Pixels,
+    aside: Pixels,
 ) -> impl IntoElement + use<> {
     use gpui_kit::component::scroll::ScrollableElement as _;
     div()
@@ -338,11 +381,125 @@ fn scrolling(
                         .w_full()
                         .max_w(PAGE_WIDTH)
                         .mx_auto()
-                        .px(theme::SPACE_5)
-                        .py(theme::SPACE_4)
-                        .gap(theme::SPACE_4)
+                        .px(aside)
+                        .pt(theme::SPACE_3)
+                        .pb(theme::SPACE_5)
+                        .gap(gap)
                         .children(cards),
                 ),
         )
         .vertical_scrollbar(scroll)
+}
+
+// ---- What a page asks the skin for
+
+/// What happens when a step is switched on or off.
+pub type Turn = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// A step that the person can switch on, with the options that belong to it.
+pub struct Step {
+    pub label: Label,
+    pub on: bool,
+    pub change: Turn,
+    /// Whether switching it on offers anything.
+    pub opens: bool,
+    /// The options, once it is on.
+    pub options: Option<AnyElement>,
+}
+
+/// Stable: a box to tick with the options moved in below it. Studio: a tile whose
+/// frame has the accent while it is open.
+pub fn step(step: Step, window: &Window, cx: &App) -> AnyElement {
+    let Step {
+        label,
+        on,
+        change,
+        opens,
+        options,
+    } = step;
+    let c = Colors::get(cx).clone();
+    if c.skin == Skin::Stable {
+        let change = move |on: &bool, window: &mut Window, cx: &mut App| change(on, window, cx);
+        return v_flex()
+            .w_full()
+            .gap(theme::SPACE_1)
+            .child(widgets::check(&label, on, change))
+            .children(options.map(|options| {
+                div()
+                    .w_full()
+                    .pl(widgets::INSET)
+                    .pb(theme::SPACE_3)
+                    .child(options)
+            }))
+            .into_any_element();
+    }
+    let open = on && opens;
+    let turn = Rc::clone(&change);
+    let chevron = opens.then(|| {
+        Icon::new(if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        })
+        .small()
+        .text_color(if open { c.ink } else { c.muted })
+    });
+    let head = h_flex()
+        .w_full()
+        .min_h(px(48.0))
+        .px(theme::SPACE_4)
+        .child(widgets::switch(
+            &label,
+            on,
+            move |on, window, cx| change(on, window, cx),
+            cx,
+        ))
+        .child(
+            // The rest of the head turns it too; the switch has the keyboard.
+            h_flex()
+                .id("rest")
+                .flex_1()
+                .self_stretch()
+                .justify_end()
+                .on_click(move |_, window, cx| turn(&!on, window, cx))
+                .children(chevron),
+        );
+    let aside = if window.viewport_size().width < ROOMY {
+        theme::SPACE_4
+    } else {
+        px(64.0)
+    };
+    v_flex()
+        .id((label.id(), "tile"))
+        .w_full()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if open { c.accent } else { transparent_black() })
+        .bg(c.tile())
+        .child(head)
+        .children(options.map(|options| {
+            div()
+                .w_full()
+                .pl(aside)
+                .pr(theme::SPACE_4)
+                .pt(px(2.0))
+                .pb(theme::SPACE_4)
+                .child(options)
+        }))
+        .into_any_element()
+}
+
+/// What stands behind the tabs of a card: in Studio on a tile of its own.
+pub fn behind_tabs(body: impl IntoElement, cx: &App) -> Div {
+    let c = Colors::get(cx);
+    div()
+        .w_full()
+        .when(c.skin == Skin::Studio, |panel| {
+            panel
+                .px(theme::SPACE_4)
+                .py(theme::SPACE_3)
+                .rounded(px(8.0))
+                .bg(c.tile())
+        })
+        .child(body)
 }

@@ -2,13 +2,16 @@
 //! skin draws them and in whatever language, so a change of either loses
 //! nothing that was typed.
 
+use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::strings::t;
+use crate::theme::{self, Colors};
 
 /// What an entry of a choice says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,8 +117,88 @@ impl Choice {
         )
     }
 
-    pub fn select(&self, id: impl Into<ElementId>, label: SharedString) -> Select<Vec<Entry>> {
-        Select::new(&self.state).id(id).accessibility_label(label)
+    /// As a dropdown, for many or long entries.
+    pub fn select(
+        &self,
+        id: impl Into<ElementId>,
+        label: SharedString,
+        cx: &App,
+    ) -> Select<Vec<Entry>> {
+        Select::new(&self.state)
+            .id(id)
+            .accessibility_label(label)
+            .bg(Colors::get(cx).field)
+    }
+
+    /// As a segmented control, for a few short entries that are all in sight. The
+    /// arrow keys move between them.
+    pub fn segments(
+        &self,
+        id: &'static str,
+        label: SharedString,
+        disabled: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let c = Colors::get(cx).clone();
+        let chosen = self.value(cx);
+        let total = self.entries.len();
+        let entries = self.entries.iter().enumerate().map(|(at, (value, say))| {
+            let checked = *value == chosen;
+            let name = say.text(cx);
+            let (state, value) = (self.state.clone(), value.clone());
+            Radio::new((ElementId::from(id), value.clone()))
+                .checked(checked)
+                .disabled(disabled)
+                .set_position(at + 1, total)
+                .accessibility_label(name.clone())
+                .on_change(move |_, _, window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.set_selected_index(Some(IndexPath::new(at)), window, cx);
+                        cx.emit(SelectEvent::Confirm(Some(value.clone())));
+                    });
+                })
+                .flex()
+                .flex_1()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .h(px(26.0))
+                .px(theme::SPACE_3)
+                .rounded(theme::RADIUS - px(2.0))
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(|style| style.border_color(c.ink))
+                .text_size(theme::TEXT_META)
+                .line_height(px(18.0))
+                .whitespace_nowrap()
+                .map(|radio| match (checked, disabled) {
+                    (true, false) => radio
+                        .bg(c.fill)
+                        .text_color(c.on_fill)
+                        .font_weight(theme::LABEL),
+                    (true, true) => radio.bg(c.hover).text_color(c.disabled),
+                    (false, true) => radio.text_color(c.disabled),
+                    (false, false) => radio
+                        .text_color(c.text_soft)
+                        .hover(|style| style.bg(c.hover).text_color(c.text)),
+                })
+                .child(name)
+        });
+        RadioGroup::new(id)
+            .axis(Axis::Horizontal)
+            .aria_label(label)
+            .flex()
+            .flex_wrap()
+            .w_full()
+            .max_w(px(460.0))
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(c.field_line)
+            .bg(c.field)
+            .children(entries)
+            .into_any_element()
     }
 }
 

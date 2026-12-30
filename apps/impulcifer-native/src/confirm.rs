@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{Dialog, DialogFooter};
+use gpui_kit::component::dialog::{Dialog, DialogFooter, DialogId};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::strings::t;
-use crate::theme;
+use crate::theme::{self, Colors};
 
 /// A dialog whose buttons stand in its footer: Enter goes on to the one that has
 /// the focus instead of closing the dialog, Escape closes it.
@@ -32,6 +33,9 @@ pub struct Question {
     pub about: Text,
     pub confirm: Text,
     pub look: ButtonVariant,
+    /// Whether it stands on the dialog of a job. That one has a "Cancel" of its
+    /// own, which stops the job.
+    pub over_job: bool,
 }
 
 /// Asks, and runs `act` once the person has pressed the button that goes ahead.
@@ -40,22 +44,28 @@ pub fn ask(
     window: &mut Window,
     cx: &mut App,
     act: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
+) -> DialogId {
     let Question {
         title,
         about,
         confirm,
         look,
+        over_job,
     } = question;
+    let keep = if over_job {
+        "button_keep_running"
+    } else {
+        "button_cancel"
+    };
     // The buttons are still there while the dialog fades out: the first press
     // takes the answer.
     let act = Rc::new(Cell::new(Some(act)));
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let act = act.clone();
         let buttons = DialogFooter::new()
             .child(
                 Button::new("cancel")
-                    .label(t(cx, "button_cancel"))
+                    .label(t(cx, keep))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
             .child(
@@ -70,7 +80,18 @@ pub fn ask(
                     }),
             );
         let lines = about(cx);
+        let c = Colors::get(cx);
+        // The Kit dims the page below all dialogs and none of the dialogs.
+        let scrim = BoxShadow {
+            color: c.scrim,
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: window.viewport_size().width + window.viewport_size().height,
+            inset: false,
+        };
         alert
+            .bg(if c.dark { c.card } else { c.field })
+            .when(over_job, |alert| alert.shadow(vec![scrim]))
             .width(px(520.0))
             .title(title(cx))
             .child(
@@ -88,5 +109,5 @@ pub fn ask(
                 cx.propagate();
                 false
             })
-    });
+    })
 }

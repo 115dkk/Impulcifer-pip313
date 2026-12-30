@@ -10,7 +10,7 @@ use crate::desk::{Desk, Frontend, LANGUAGES, Latest, Preferences, Skin, ThemeCho
 use crate::form::{Choice, Say, text_input};
 use crate::strings::{label, t};
 use crate::theme;
-use crate::widgets::{self, CHOICE_WIDTH, field, row, rows, wide_row};
+use crate::widgets::{self, CHOICE_WIDTH, Help, Label, field, row, rows};
 
 /// What the person has chosen. The shell applies and saves it.
 pub enum Chosen {
@@ -139,7 +139,8 @@ impl Settings {
             title: t(cx, "studio_settings_title"),
             subtitle: t(cx, "studio_settings_subtitle"),
             trouble: None,
-            actions: Vec::new(),
+            main: None,
+            others: Vec::new(),
             cards: vec![
                 Card {
                     title: t(cx, "studio_card_appearance"),
@@ -160,24 +161,26 @@ impl Settings {
             Skin::Stable => "tooltip_skin_stable",
             Skin::Studio => "tooltip_skin_studio",
         };
-        let lines = [
-            ("skin", "section_skin", Some(skin_help), &self.skin),
-            (
+        let segments = |id: &'static str, key: &str, help: &[&str], choice: &Choice| {
+            let name = label(cx, key);
+            let control = choice.segments(id, name.clone(), false, cx);
+            row(&Label::new(id, name).help(Help::of(help, cx)), control, cx)
+        };
+        let name = label(cx, "section_language");
+        let language = self.language.select("language", name.clone(), cx);
+        let language = div().w(CHOICE_WIDTH).max_w_full().child(language);
+        rows([
+            segments("skin", "section_skin", &[skin_help], &self.skin),
+            segments("theme", "section_theme", &[], &self.theme),
+            segments(
                 "frontend",
                 "section_frontend",
-                Some("tooltip_frontend"),
+                &["tooltip_frontend"],
                 &self.frontend,
             ),
-            ("language", "section_language", None, &self.language),
-            ("theme", "section_theme", None, &self.theme),
-        ];
-        let lines = lines.map(|(id, key, help, choice)| {
-            let label = label(cx, key);
-            let select = choice.select(id, label.clone());
-            let control = div().w(CHOICE_WIDTH).child(select);
-            row(label, help.map(|key| t(cx, key)), control, cx)
-        });
-        rows(lines, cx).into_any_element()
+            row(&Label::new("language", name), language, cx),
+        ])
+        .into_any_element()
     }
 
     fn data_card(&self, cx: &App) -> AnyElement {
@@ -189,31 +192,29 @@ impl Settings {
         );
         let folder = label(cx, "label_data_directory");
         let file = label(cx, "label_settings_file");
+        let data = field("data-folder", folder.clone(), &self.data_dir, false, cx).readonly(true);
         let data = h_flex()
             .w_full()
             .flex_wrap()
             .gap(theme::SPACE_2)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(220.0))
-                    .child(field("data-folder", folder.clone(), &self.data_dir).readonly(true)),
-            )
+            .child(div().flex_1().min_w(px(180.0)).child(data))
             .child(open);
-        let lines = [
-            wide_row(
-                folder,
-                Some(t(cx, "label_data_folder_description")),
-                data,
+        let settings = field(
+            "settings-file",
+            file.clone(),
+            &self.settings_file,
+            false,
+            cx,
+        );
+        let help = Help::of(&["label_data_folder_description"], cx);
+        rows([
+            row(&Label::new("data-folder", folder).help(help), data, cx),
+            row(
+                &Label::new("settings-file", file),
+                settings.readonly(true),
                 cx,
             ),
-            wide_row(
-                file.clone(),
-                None,
-                field("settings-file", file, &self.settings_file).readonly(true),
-                cx,
-            ),
-        ];
-        rows(lines, cx).into_any_element()
+        ])
+        .into_any_element()
     }
 }

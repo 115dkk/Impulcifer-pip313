@@ -1,31 +1,31 @@
-//! Playing the sweep and recording it: the method, devices, files, options, and
-//! how each speaker came out.
+//! Playing the sweep and recording it: the method, devices, files and options.
+//! What a recording is doing and how it came out is in its dialog.
 
 mod guided;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Card, Parts};
 use crate::confirm::{self, Question};
 use crate::desk::{
     AudioDevice, AudioDevices, Bootstrap, ChannelOrder, CheckResult, Confirmation, Desk, JobKind,
-    JobResult, JobStatus, Latest, LogLevel, Measurement, Mode, RecordingOptions, RecordingResult,
-    RecordingSource, ReferenceMeasurement, Severity, ShareMode, SharePreference, SweepLayout,
-    SweepSpec,
+    JobResult, Latest, Measurement, Mode, RecordingOptions, RecordingSource, ReferenceMeasurement,
+    Severity, SharePreference, SweepLayout, SweepSpec,
 };
 use crate::form::{Choice, Say, enter, number, on_typing, text_input, typed, whole};
-use crate::jobs::{self, Job, JobNews, Jobs};
-use crate::problem::{Sentence, Trouble, problem};
-use crate::strings::{label, t, tf};
-use crate::theme::{self, Colors};
-use crate::widgets::{self, NUMBER_WIDTH, Pick, field, note, row, rows, wide_row};
+use crate::jobs::{self, JobNews, Jobs};
+use crate::problem::{Sentence, Trouble};
+use crate::strings::{label, label_and_unit, parts, t, tf};
+use crate::theme;
+use crate::widgets::{self, CHOICE_WIDTH, Help, Label, Pick, field, found_row, note, row, rows};
+
+pub use guided::Turning;
 
 pub struct Recorder {
     desk: Desk,
@@ -84,10 +84,13 @@ struct Take {
     step: Option<guided::StepKey>,
 }
 
-/// The end of the page has something to show, such as the step to turn to.
-pub struct ShowEnd;
+/// The countdown before a step of a plan, which the dialog of the recording shows.
+pub enum Counting {
+    Begun,
+    CalledOff,
+}
 
-impl EventEmitter<ShowEnd> for Recorder {}
+impl EventEmitter<Counting> for Recorder {}
 
 /// Channel counts that stand for a known set of speakers.
 const KNOWN_CHANNELS: [(u16, &str, &str); 3] = [
@@ -146,11 +149,6 @@ fn share_key(preference: SharePreference) -> &'static str {
         SharePreference::Exclusive => "option_share_exclusive",
         SharePreference::Shared => "option_share_shared",
     }
-}
-
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.0).round() as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 impl Recorder {
@@ -669,7 +667,8 @@ impl Recorder {
                 )
             }),
             confirm: Rc::new(|cx| t(cx, "studio_record_start")),
-            look: ButtonVariant::Primary,
+            look: ButtonVariant::Danger,
+            over_job: false,
         };
         let page = cx.weak_entity();
         let take = Take {
@@ -691,10 +690,12 @@ impl Recorder {
             cx,
             move |page, answer, window, cx| match answer {
                 Ok(()) => page.guided.recorded = take.step,
-                Err(error) => match &error.confirmation {
-                    Some(warning) => page.confirm_warning(take, (**warning).clone(), window, cx),
-                    None => page.refused = Some(error.into()),
-                },
+                // The dialog of the job gives any other reason.
+                Err(error) => {
+                    if let Some(warning) = error.confirmation {
+                        page.confirm_warning(take, *warning, window, cx);
+                    }
+                }
             },
         );
     }
@@ -712,7 +713,8 @@ impl Recorder {
             title: |cx| t(cx, "message_warning"),
             about: Rc::new(move |cx| warning_text(&warning, cx)),
             confirm: Rc::new(|cx| t(cx, "action_record_anyway")),
-            look: ButtonVariant::Primary,
+            look: ButtonVariant::Danger,
+            over_job: false,
         };
         let page = cx.weak_entity();
         confirm::ask(question, window, cx, move |window, cx| {
@@ -767,13 +769,7 @@ impl Recorder {
                 aside: None,
                 body: self.options_card(cx),
             },
-            Card {
-                title: t(cx, "section_recording_status"),
-                aside: None,
-                body: self.status_card(cx),
-            },
         ];
-        // The end of the page is what the shell shows while a sweep plays.
         if self.plan(cx).is_some() {
             cards.push(Card {
                 title: t(cx, "section_guided"),
@@ -785,39 +781,49 @@ impl Recorder {
             title: t(cx, "studio_recorder_title"),
             subtitle: t(cx, "studio_recorder_subtitle"),
             trouble: self.refused.as_ref().map(|trouble| trouble.problem(cx)),
-            actions: self.actions(cx),
+            main: Some(self.record_button(cx)),
+            others: self.others(cx),
             cards,
         }
     }
 
-    fn actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if let Some(countdown) = self.countdown(cx) {
-            return vec![countdown];
-        }
-        // The strip of the job has the button that cancels it.
-        let work = self.jobs.read(cx).busy_with();
-        let busy = work == Some(JobKind::Recording);
-        let ready =
-            self.boot.capabilities.recording && work.is_none() && !self.placing.is_waiting();
-        let record = |button: Button, mode: Mode, cx: &mut Context<Self>| {
-            button
-                .disabled(!ready)
-                .on_click(cx.listener(move |page, _, window, cx| page.record(mode, window, cx)))
-                .into_any_element()
-        };
-        let headphones = widgets::button("record-headphones", t(cx, "action_record_headphones"));
-        let headphones = record(headphones, Mode::Headphones, cx);
-        let speakers = if self.plan(cx).is_some() {
-            widgets::main_button("record-step", t(cx, "button_guided_record"))
-                .loading(busy)
-                .disabled(!ready)
-                .on_click(cx.listener(|page, _, window, cx| page.record_step(window, cx)))
-                .into_any_element()
+    /// Whether a recording can be started now.
+    fn ready(&self, cx: &App) -> bool {
+        self.boot.capabilities.recording
+            && self.jobs.read(cx).is_free_for(JobKind::Recording)
+            && !self.placing.is_waiting()
+            && !self.is_counting()
+    }
+
+    fn record_button(&self, cx: &mut Context<Self>) -> Button {
+        let guided = self.plan(cx).is_some();
+        let (id, key) = if guided {
+            ("record-step", "button_guided_record")
         } else {
-            let start = widgets::main_button("record", t(cx, "studio_record_start"));
-            record(start.loading(busy), Mode::Speakers, cx)
+            ("record", "studio_record_start")
         };
-        vec![headphones, speakers]
+        let button = widgets::button(id, t(cx, key)).danger();
+        widgets::action(button, cx)
+            .disabled(!self.ready(cx))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                if guided {
+                    page.record_step(window, cx);
+                } else {
+                    page.record(Mode::Speakers, window, cx);
+                }
+            }))
+    }
+
+    fn others(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let headphones = widgets::button("record-headphones", t(cx, "action_record_headphones"));
+        let headphones = widgets::action(headphones, cx)
+            .disabled(!self.ready(cx))
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.record(Mode::Headphones, window, cx);
+            }));
+        let mut others = Vec::from_iter(widgets::result_button(&self.jobs, JobKind::Recording, cx));
+        others.push(headphones.into_any_element());
+        others
     }
 
     fn refresh_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -837,9 +843,9 @@ impl Recorder {
     fn devices_card(&self, cx: &App) -> AnyElement {
         let mut lines = Vec::new();
         let mut choice = |id: &'static str, key: &'static str, choice: &Choice| {
-            let label = label(cx, key);
-            let select = choice.select(id, label.clone());
-            lines.push(wide_row(label, None, select, cx));
+            let name = label(cx, key);
+            let select = choice.select(id, name.clone(), cx);
+            lines.push(row(&Label::new(id, name), select, cx));
         };
         if self
             .devices
@@ -857,115 +863,143 @@ impl Recorder {
         if let Some(trouble) = &self.no_devices {
             lines.push(widgets::problem_note(&trouble.problem(cx), cx).into_any_element());
         }
-        rows(lines, cx).into_any_element()
+        rows(lines).into_any_element()
     }
 
     fn files_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let source = self.source.value(cx);
         let guided = self.plan(cx).is_some();
-        let method = label(cx, "label_recording_method");
+        let name = label(cx, "label_recording_method");
         let about = if guided {
             "hint_guided_intro"
         } else {
             "hint_plan_fixed"
         };
-        let mut lines = vec![wide_row(
-            method.clone(),
-            Some(t(cx, about)),
-            self.method.select("recording-method", method),
-            cx,
-        )];
+        let select = self.method.select("recording-method", name.clone(), cx);
+        let method = Label::new("recording-method", name).help(Help::of(&[about], cx));
+        let mut lines = vec![row(&method, select, cx)];
         if guided {
-            let target = label(cx, "label_guided_target");
-            lines.push(wide_row(
-                target.clone(),
-                Some(t(cx, "hint_guided_distance")),
-                self.target.select("guided-target", target),
-                cx,
-            ));
+            let name = label(cx, "label_guided_target");
+            let select = self.target.select("guided-target", name.clone(), cx);
+            let help = Help::of(&["hint_guided_distance"], cx);
+            let target = Label::new("guided-target", name).help(help);
+            lines.push(row(&target, div().w(CHOICE_WIDTH).child(select), cx));
         }
-        let source_label = label(cx, "label_sweep_source");
-        lines.push(wide_row(
-            source_label.clone(),
-            None,
-            self.source.select("sweep-source", source_label),
-            cx,
-        ));
+        let name = label(cx, "label_sweep_source");
+        let select = self.source.select("sweep-source", name.clone(), cx);
+        let select = div().w(CHOICE_WIDTH).max_w_full().child(select);
+        lines.push(row(&Label::new("sweep-source", name), select, cx));
         if source == "file" {
-            let label = label(cx, "label_file_to_play");
-            lines.push(wide_row(
-                label.clone(),
-                None,
-                widgets::path_field("play-file", label, &self.play_file, Pick::Audio, cx),
+            let name = label(cx, "label_file_to_play");
+            let field = widgets::path_field(
+                "play-file",
+                name.clone(),
+                &self.play_file,
+                Pick::Audio,
+                false,
                 cx,
-            ));
-        } else if !guided {
+            );
+            lines.push(row(&Label::new("play-file", name), field, cx));
+        }
+        if source == "custom" {
+            lines.push(self.sweep_row(cx));
+        }
+        if source != "file" && !guided {
             lines.push(self.layout_row(cx));
-            let speakers = label(cx, "label_sweep_speakers");
-            lines.push(wide_row(
-                speakers.clone(),
-                None,
-                field("sweep-speakers", speakers, &self.speakers),
-                cx,
-            ));
+            let name = label(cx, "label_sweep_speakers");
+            let field = field("sweep-speakers", name.clone(), &self.speakers, false, cx);
+            lines.push(row(&Label::new("sweep-speakers", name), field, cx));
         }
         if self.reordered_layout(cx).is_some() {
             lines.push(self.order_row(cx));
         }
-        if source == "custom" {
-            for (id, key, state) in [
-                ("sweep-rate", "label_sweep_fs", &self.rate),
-                ("sweep-seconds", "label_sweep_duration", &self.seconds),
-            ] {
-                let label = label(cx, key);
-                let field = div().w(NUMBER_WIDTH).child(field(id, label.clone(), state));
-                lines.push(row(label, None, field, cx));
-            }
-        }
-        let folder = label(cx, "label_record_to_folder");
+        let name = label(cx, "label_record_to_folder");
+        let field = widgets::path_field(
+            "record-folder",
+            name.clone(),
+            &self.folder,
+            Pick::Folder,
+            false,
+            cx,
+        );
         let landing = self
             .landing
             .as_ref()
-            .map(|path| tf(cx, "label_record_resolved_path", &[("path", path)]));
-        lines.push(wide_row(
-            folder.clone(),
-            landing,
-            widgets::path_field("record-folder", folder, &self.folder, Pick::Folder, cx),
-            cx,
-        ));
+            .map(|path| tf(cx, "label_record_resolved_path", &[("path", path)]))
+            .map(|text| widgets::finding(text, cx));
+        let folder = Label::new("record-folder", name);
+        lines.push(found_row(&folder, field, Vec::from_iter(landing), cx));
         if !guided {
             lines.push(self.sweep_set_row(cx));
         }
-        rows(lines, cx).into_any_element()
+        rows(lines).into_any_element()
+    }
+
+    /// The sampling rate and the length of a sweep of one's own.
+    fn sweep_row(&self, cx: &App) -> AnyElement {
+        let (rate, hertz) = label_and_unit(cx, "label_sweep_fs");
+        let (length, seconds) = label_and_unit(cx, "label_sweep_duration");
+        let rate_field = widgets::number(
+            "sweep-rate",
+            rate.clone(),
+            &self.rate,
+            None,
+            hertz,
+            false,
+            cx,
+        );
+        let length_field = widgets::number(
+            "sweep-seconds",
+            length.clone(),
+            &self.seconds,
+            None,
+            seconds,
+            false,
+            cx,
+        );
+        let length = Label::new("sweep-seconds", length);
+        let fields = widgets::together([
+            rate_field.into_any_element(),
+            widgets::beside(&length, length_field, cx).into_any_element(),
+        ]);
+        row(&Label::new("sweep-rate", rate), fields, cx)
     }
 
     fn layout_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let label = label(cx, "label_sweep_layout");
+        let name = label(cx, "label_sweep_layout");
         let chosen = self.layout.value(cx);
         let whole = self
             .boot
             .sweep_layouts
             .iter()
             .any(|layout| chosen == layout.id && layout.speakers.is_some());
-        let control = v_flex()
+        let select = self.layout.select("sweep-layout", name.clone(), cx);
+        let all = whole.then(|| {
+            widgets::button("use-layout", t(cx, "button_sweep_use_layout")).on_click(cx.listener(
+                |page, _, window, cx| {
+                    page.use_layout(window, cx);
+                },
+            ))
+        });
+        let control = h_flex()
             .w_full()
+            .flex_wrap()
             .gap(theme::SPACE_2)
-            .child(self.layout.select("sweep-layout", label.clone()))
-            .children(self.channels_text(cx).map(|text| widgets::muted(text, cx)))
-            .children(
-                self.shortage(cx)
-                    .map(|shortage| note(Severity::Warning, shortage.text(cx), None, cx)),
-            )
-            .when(whole, |column| {
-                column.child(h_flex().child(
-                    widgets::button("use-layout", t(cx, "button_sweep_use_layout")).on_click(
-                        cx.listener(|page, _, window, cx| {
-                            page.use_layout(window, cx);
-                        }),
-                    ),
-                ))
-            });
-        wide_row(label, None, control, cx)
+            .child(div().w(px(200.0)).child(select))
+            .children(all);
+        let channels = self.device_channels(cx);
+        let renamed = channels.iter().any(|(name, slot)| name != slot);
+        let help = renamed.then(|| Help::of(&["sweep_channels_names"], cx));
+        let mut below = Vec::from_iter(
+            self.channels_text(cx)
+                .map(|text| widgets::finding(text, cx)),
+        );
+        if let Some(shortage) = self.shortage(cx) {
+            let warning = note(Severity::Warning, shortage.text(cx), None, cx);
+            below.push(warning.into_any_element());
+        }
+        let layout = Label::new("sweep-layout", name).help(help.flatten());
+        found_row(&layout, control, below, cx)
     }
 
     /// Which channel of the device plays which speaker, where the names of the
@@ -983,16 +1017,11 @@ impl Recorder {
             }
         });
         let names = names.collect::<Vec<_>>().join(", ");
-        let mut text = tf(cx, "sweep_channels", &[("channels", &names)]).to_string();
-        if channels.iter().any(|(name, slot)| name != slot) {
-            text.push(' ');
-            text.push_str(&t(cx, "sweep_channels_names"));
-        }
-        Some(text.into())
+        Some(tf(cx, "sweep_channels", &[("channels", &names)]))
     }
 
     fn order_row(&self, cx: &App) -> AnyElement {
-        let label = label(cx, "label_channel_order");
+        let name = label(cx, "label_channel_order");
         let mut about = Vec::new();
         if self.channel_order.value(cx) == "auto" {
             about.push(if self.plays_hdmi_order(cx) {
@@ -1002,9 +1031,9 @@ impl Recorder {
             });
         }
         about.push("hint_channel_order");
-        let about: Vec<_> = about.into_iter().map(|key| t(cx, key)).collect();
-        let select = self.channel_order.select("channel-order", label.clone());
-        wide_row(label, Some(about.join(" ").into()), select, cx)
+        let select = self.channel_order.select("channel-order", name.clone(), cx);
+        let order = Label::new("channel-order", name).help(Help::of(&about, cx));
+        row(&order, div().w(CHOICE_WIDTH).max_w_full().child(select), cx)
     }
 
     fn sweep_set_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1012,90 +1041,77 @@ impl Recorder {
             .loading(self.generating.is_waiting())
             .disabled(self.generating.is_waiting())
             .on_click(cx.listener(|page, _, window, cx| page.generate(window, cx)));
-        v_flex()
+        let outcome = self.generated.as_ref().map(|outcome| match outcome {
+            Ok((count, folder)) => {
+                let values = [("count", count.to_string()), ("folder", folder.clone())];
+                let values = values.each_ref().map(|(name, text)| (*name, text.as_str()));
+                note(
+                    Severity::Info,
+                    tf(cx, "message_sweep_set_complete", &values),
+                    None,
+                    cx,
+                )
+            }
+            Err(trouble) => widgets::problem_note(&trouble.problem(cx), cx),
+        });
+        let button = v_flex()
             .w_full()
             .gap(theme::SPACE_2)
             .child(h_flex().child(button))
-            .children(self.generated.as_ref().map(|outcome| match outcome {
-                Ok((count, folder)) => {
-                    let values = [("count", count.to_string()), ("folder", folder.clone())];
-                    let values = values.each_ref().map(|(name, text)| (*name, text.as_str()));
-                    note(
-                        Severity::Info,
-                        tf(cx, "message_sweep_set_complete", &values),
-                        None,
-                        cx,
-                    )
-                }
-                Err(trouble) => widgets::problem_note(&trouble.problem(cx), cx),
-            }))
-            .into_any_element()
+            .children(outcome);
+        widgets::line(div(), px(0.0), button, cx).into_any_element()
     }
 
     fn options_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let plots = t(cx, "checkbox_debug_plots");
-        let plots = row(
-            plots.clone(),
-            None,
-            widgets::switch(
-                "debug-plots",
-                plots,
-                self.debug_plots,
-                cx.listener(|page, on, _, cx| {
-                    page.debug_plots = *on;
-                    cx.notify();
-                }),
-            ),
-            cx,
+        let plots = Label::new("debug-plots", t(cx, "checkbox_debug_plots"));
+        let plots = widgets::check(
+            &plots,
+            self.debug_plots,
+            cx.listener(|page, on, _, cx| {
+                page.debug_plots = *on;
+                cx.notify();
+            }),
         );
         // A step records the two ears into a file of its own.
         if self.plan(cx).is_some() {
-            return rows([plots], cx).into_any_element();
+            return plots.into_any_element();
         }
-        let force = label(cx, "label_force_channels");
-        let mut lines = vec![row(
-            force.clone(),
-            Some(self.channel_guidance(cx)),
-            h_flex()
-                .gap(theme::SPACE_3)
-                .when(self.force_channels, |line| {
-                    line.child(div().w(NUMBER_WIDTH).child(field(
-                        "channels",
-                        force.clone(),
-                        &self.channels,
-                    )))
-                })
-                .child(widgets::switch(
-                    "force-channels",
-                    force,
-                    self.force_channels,
-                    cx.listener(|page, on, _, cx| {
-                        page.force_channels = *on;
-                        cx.notify();
-                    }),
-                )),
-            cx,
-        )];
-        let append = t(cx, "checkbox_append_to_file");
-        lines.push(row(
-            append.clone(),
-            None,
-            widgets::switch(
-                "append",
-                append,
-                self.append,
-                cx.listener(|page, on, window, cx| {
-                    page.append = *on;
-                    page.look(window, cx);
-                    cx.notify();
-                }),
-            ),
-            cx,
-        ));
-        lines.push(plots);
-        rows(lines, cx).into_any_element()
+        let name = label(cx, "label_force_channels");
+        let invalid = self.force_channels && self.forced_channels(cx).is_none_or(|n| n == 0);
+        let guidance = self.channel_guidance(cx);
+        let force = Label::new("force-channels", name.clone())
+            .help(Help::new((!invalid).then(|| guidance.clone())));
+        let force = widgets::check(
+            &force,
+            self.force_channels,
+            cx.listener(|page, on, _, cx| {
+                page.force_channels = *on;
+                cx.notify();
+            }),
+        );
+        let count = self.force_channels.then(|| {
+            let field = widgets::number("channels", name, &self.channels, None, None, false, cx);
+            let wrong = invalid.then(|| note(Severity::Error, guidance, None, cx));
+            v_flex().w_full().gap(px(6.0)).child(field).children(wrong)
+        });
+        let append = Label::new("append", t(cx, "checkbox_append_to_file"));
+        let append = widgets::check(
+            &append,
+            self.append,
+            cx.listener(|page, on, window, cx| {
+                page.append = *on;
+                page.look(window, cx);
+                cx.notify();
+            }),
+        );
+        let force = match count {
+            Some(count) => widgets::line(force, px(0.0), count, cx),
+            None => force,
+        };
+        rows([force, append, plots].map(IntoElement::into_any_element)).into_any_element()
     }
 
+    /// What the number of channels means for the file.
     fn channel_guidance(&self, cx: &App) -> SharedString {
         if !self.force_channels {
             return t(cx, "message_using_default_recording");
@@ -1119,82 +1135,6 @@ impl Recorder {
             ],
         )
     }
-
-    fn status_card(&self, cx: &App) -> AnyElement {
-        let column = v_flex().w_full().py(theme::SPACE_3).gap(theme::SPACE_3);
-        let Some(job) = self.jobs.read(cx).of(JobKind::Recording) else {
-            return column
-                .child(widgets::muted(t(cx, "recording_status_ready"), cx))
-                .into_any_element();
-        };
-        let result = match &job.view.result {
-            Some(JobResult::Recording(result)) => Some(&**result),
-            _ => None,
-        };
-        if let (JobStatus::Failed, Some(error)) = (job.view.status, &job.view.error) {
-            return column
-                .child(widgets::problem_note(&problem(error, cx), cx))
-                .into_any_element();
-        }
-        let event = job.recording.as_ref();
-        let timing = event.filter(|_| job.is_running()).and_then(|event| {
-            (event.phase == "recording").then(|| {
-                tf(
-                    cx,
-                    "recording_status_recording",
-                    &[
-                        ("elapsed", &clock(event.elapsed)),
-                        ("duration", &clock(event.duration)),
-                    ],
-                )
-            })
-        });
-        column
-            .child(
-                v_flex()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .font_weight(theme::LABEL)
-                            .text_size(theme::TEXT_UI)
-                            .line_height(px(20.0))
-                            .child(match result {
-                                Some(_) => t(cx, "recording_status_complete"),
-                                None => jobs::state_line(job, cx),
-                            }),
-                    )
-                    .children(timing.map(|text| widgets::muted(text, cx)))
-                    .children(result.map(|result| widgets::muted(summary(result, cx), cx))),
-            )
-            .child(jobs::progress("recording-progress", job, cx))
-            .child(speakers(job, result, cx))
-            .children(self.findings(job, result, cx))
-            .into_any_element()
-    }
-
-    /// What the checks of the recording found, and what its log tells the person
-    /// to act on.
-    fn findings(&self, job: &Job, result: Option<&RecordingResult>, cx: &App) -> Vec<AnyElement> {
-        let lines = job.lines.iter().filter_map(|line| {
-            let key = line.key.as_deref()?;
-            // The checks come with the result.
-            let severity = match line.level {
-                _ if key.starts_with("record_check_") => return None,
-                LogLevel::Warning => Severity::Warning,
-                _ if key == "recording_session_folder" => Severity::Info,
-                _ => return None,
-            };
-            let text = jobs::filled(key, &line.args, cx);
-            Some(note(severity, text, None, cx).into_any_element())
-        });
-        let mut notes: Vec<_> = lines.collect();
-        if let Some(result) = result.filter(|_| !self.shows_recorded_step(cx))
-            && (!result.measurements.is_empty() || !result.checks.is_empty())
-        {
-            notes.extend(check_notes(&result.checks, cx));
-        }
-        notes
-    }
 }
 
 /// What a recording plays, in words.
@@ -1206,7 +1146,7 @@ fn played(source: &RecordingSource, cx: &App) -> SharedString {
             .unwrap_or(path)
             .to_owned()
             .into(),
-        RecordingSource::Sweep(sweep) => tf(
+        RecordingSource::Sweep(sweep) => parts(
             cx,
             "label_sweep_generated_summary",
             &[
@@ -1215,7 +1155,9 @@ fn played(source: &RecordingSource, cx: &App) -> SharedString {
                 ("fs", &sweep.fs.to_string()),
                 ("duration", &sweep.duration.to_string()),
             ],
-        ),
+        )
+        .join(" | ")
+        .into(),
     }
 }
 
@@ -1262,117 +1204,8 @@ fn warning_text(warning: &Confirmation, cx: &App) -> SharedString {
     }
 }
 
-fn summary(result: &RecordingResult, cx: &App) -> SharedString {
-    // It may stand in a subfolder, when the folder already held a recording.
-    let path = result.record_path.replace('\\', "/");
-    let folder = result.record_dir.replace('\\', "/");
-    let inside = path.strip_prefix(folder.trim_end_matches('/'));
-    let file = match inside.and_then(|rest| rest.strip_prefix('/')) {
-        Some(file) => file,
-        None => path.rsplit('/').next().unwrap_or(&path),
-    };
-    let side = |mode: ShareMode| match mode {
-        ShareMode::Exclusive => t(cx, "option_share_exclusive"),
-        ShareMode::SharedAutoConvert => t(cx, "option_share_auto_convert"),
-    };
-    let (output, input) = (side(result.share.output), side(result.share.input));
-    let values = [("output", &*output), ("input", &*input)];
-    let opened = tf(cx, "recording_share_mode_opened", &values);
-    let Some(summary) = &result.summary else {
-        let text = tf(
-            cx,
-            "recording_status_summary_unavailable",
-            &[("file", file)],
-        );
-        return format!("{text} {opened}").into();
-    };
-    let text = tf(
-        cx,
-        "recording_status_summary",
-        &[
-            ("file", file),
-            ("channels", &summary.channels.to_string()),
-            ("duration", &clock(summary.duration)),
-            ("peak_db", &format!("{:.1}", summary.peak_db)),
-            ("active", &summary.active_channels.to_string()),
-            ("total", &summary.channels.to_string()),
-        ],
-    );
-    format!("{text} · {opened}").into()
-}
-
-/// One tile for each speaker of the sweep: how far it is, and once the recording
-/// is saved how loud it came out.
-fn speakers(job: &Job, result: Option<&RecordingResult>, cx: &App) -> Div {
-    let c = Colors::get(cx);
-    let event = job.recording.as_ref();
-    let names = event.map_or(&[][..], |event| &event.speakers);
-    let now = event
-        .filter(|event| job.is_running() && event.speaker.is_some())
-        .and_then(|event| event.segment_progress);
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .gap(theme::SPACE_2)
-        .children(names.iter().enumerate().map(|(at, name)| {
-            let measured = result.and_then(|result| {
-                result
-                    .measurements
-                    .iter()
-                    .find(|measurement| measurement.speaker == *name)
-            });
-            let active = now.filter(|_| at + 1 == job.sweep);
-            let over = result.is_some() || (active.is_none() && at < job.sweep);
-            let share = active.unwrap_or(if over { 1.0 } else { 0.0 });
-            let state = match measured {
-                Some(measured) => tf(
-                    cx,
-                    "speaker_level",
-                    &[
-                        ("peak", &format!("{:.1}", measured.peak_db)),
-                        ("snr", &format!("{:.0}", measured.snr_db)),
-                    ],
-                ),
-                None if active.is_some() => t(cx, "speaker_state_recording"),
-                None if over => t(cx, "speaker_state_done"),
-                None => t(cx, "speaker_state_waiting"),
-            };
-            v_flex()
-                .id(("speaker", at))
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{name}: {state}")))
-                .w(px(148.0))
-                .px(theme::SPACE_3)
-                .py(theme::SPACE_2)
-                .gap(px(6.0))
-                .rounded(theme::RADIUS)
-                .border_1()
-                .border_color(if active.is_some() {
-                    c.accent_ink
-                } else {
-                    c.border
-                })
-                .child(widgets::label_text(name.clone().into()))
-                .child(
-                    div().h(px(4.0)).w_full().rounded_full().bg(c.track).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .w(relative(share as f32))
-                            .bg(c.accent_ink),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_size(theme::TEXT_BADGE)
-                        .text_color(c.muted)
-                        .child(state),
-                )
-        }))
-}
-
 /// What the checks said, or that they found nothing.
-fn check_notes(checks: &[CheckResult], cx: &App) -> Vec<AnyElement> {
+pub fn check_notes(checks: &[CheckResult], cx: &App) -> Vec<AnyElement> {
     if checks.is_empty() {
         let text = t(cx, "guided_checks_ok");
         return vec![note(Severity::Info, text, None, cx).into_any_element()];
@@ -1397,15 +1230,6 @@ impl Recorder {
     }
     pub fn devices(&self) -> Option<&AudioDevices> {
         self.devices.as_ref()
-    }
-    /// How many notes stand below the last recording.
-    pub fn notes(&self, cx: &App) -> usize {
-        let job = self.jobs.read(cx).of(JobKind::Recording).unwrap();
-        let result = match &job.view.result {
-            Some(JobResult::Recording(result)) => Some(&**result),
-            _ => None,
-        };
-        self.findings(job, result, cx).len()
     }
     pub fn asked_for(&self, mode: Mode, cx: &App) -> RecordingOptions {
         self.request(mode, cx).ok().unwrap()

@@ -570,6 +570,20 @@ fn low_end_readme(report: &LowEndReport, catalog: &Catalog) -> String {
     out
 }
 
+/// The sentence for the side the head was turned to (left is positive), or the one
+/// that leaves the head out when that is not known. The catalogues name the side in
+/// their own words, so the angle goes in without its sign.
+pub(super) fn by_side(
+    yaw_deg: Option<f64>,
+    [left, right, unknown]: [&'static str; 3],
+) -> &'static str {
+    match yaw_deg {
+        Some(yaw) if yaw < 0.0 => right,
+        Some(_) => left,
+        None => unknown,
+    }
+}
+
 fn alignment_readme(report: &impulcifer_dsp::itd::AlignmentReport, catalog: &Catalog) -> String {
     let integer = |value: Option<f64>| {
         value.map_or_else(|| "?".into(), |value| format!("{:.0}", value.round()))
@@ -593,10 +607,18 @@ fn alignment_readme(report: &impulcifer_dsp::itd::AlignmentReport, catalog: &Cat
         out.push('\n');
     }
     out.push('\n');
+    let summary = by_side(
+        report.yaw_deg,
+        [
+            "cli_readme_itd_summary_left",
+            "cli_readme_itd_summary_right",
+            "cli_readme_itd_summary",
+        ],
+    );
     out.push_str(&catalog.translate(
-        "cli_readme_itd_summary",
+        summary,
         &json!({
-            "yaw":decimal(report.yaw_deg),
+            "yaw":decimal(report.yaw_deg.map(f64::abs)),
             "offset_us":integer(report.common_offset_us),
             "balance":decimal(report.input_balance_db),
             "radius_cm":format!("{:.1}",report.head_radius_cm),

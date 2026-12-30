@@ -117,15 +117,6 @@ pub fn problem(error: &ServiceError, cx: &App) -> Problem {
     }
 }
 
-/// One line of all that is known.
-pub fn line(error: &ServiceError, cx: &App) -> SharedString {
-    let problem = problem(error, cx);
-    match problem.detail {
-        Some(detail) => format!("{} {detail}", problem.sentence).into(),
-        None => problem.sentence,
-    }
-}
-
 fn detail(error: &ServiceError) -> SharedString {
     match error.details.get("path").and_then(Value::as_str) {
         Some(path) if !error.message.contains(path) => format!("{} {path}", error.message).into(),

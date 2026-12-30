@@ -5,8 +5,8 @@
 //! The first row of a topic asks for a method or a source, and only the rows of
 //! the answer are offered. An option that is not offered is not sent, so what
 //! can be reached on the page is what the job does. The options that few people
-//! need stand in a [`Fold`], which counts the ones that were changed: closing it
-//! does not take them back.
+//! need stand in a [`Fold`], which the person switches on. While it is off, every
+//! one of them has the value it started with ([`held_back`]), whatever was typed.
 
 use std::path::PathBuf;
 
@@ -30,14 +30,26 @@ pub trait Values {
     }
 }
 
+/// Whether the option stands in a [`Fold`] that is off now. Some stand in more
+/// than one: the fold that is offered decides.
+pub fn held_back(values: &dyn Values, id: &str) -> bool {
+    let folds = blocks().flat_map(|block| block.folds);
+    let mut holding = folds
+        .filter(|fold| fold.options().any(|option| option.id == id))
+        .peekable();
+    holding.peek().is_some() && !holding.any(|fold| (fold.offered)(values) && values.on(fold.id))
+}
+
 pub enum Entry {
     Toggle,
-    /// A number and the key of its unit, unless the label names it.
+    /// A number and the key of its unit, unless the label ends with it.
     Number(Option<&'static str>),
     Text,
     Choice(fn() -> Vec<(&'static str, Say)>),
-    /// Any of several, as `9.1,22.2`.
-    Several(fn() -> Vec<(&'static str, Say)>),
+    /// One of a few short answers, all of them in sight.
+    Segments(fn() -> Vec<(&'static str, Say)>),
+    /// Any of several, as `9.1,22.2`, each with the file it makes.
+    Several(fn() -> Vec<(&'static str, Say, &'static str)>),
     File(Pick),
     /// Files of one kind, a line for each.
     Takes,
@@ -48,6 +60,17 @@ pub enum Entry {
     Map(Purpose),
     /// Nothing to enter: what the page has found out.
     Finding,
+}
+
+/// Where an option stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// On a line of its own.
+    Line,
+    /// On the line of the option before it.
+    Beside,
+    /// Among small tiles, each with the file it makes.
+    Tile(&'static str),
 }
 
 /// What stands in an empty field.
@@ -74,8 +97,11 @@ pub struct Opt {
     /// service names its field.
     pub id: &'static str,
     pub label: &'static str,
-    /// Keys of the sentences below the label.
+    /// A short name that stands in the field: of one that shares its line.
+    pub caption: Option<&'static str>,
+    /// Keys of what there is to know, a paragraph each.
     pub help: fn(&dyn Values) -> Vec<&'static str>,
+    pub place: Place,
     pub entry: Entry,
     /// What an empty field means.
     pub blank: Option<Blank>,
@@ -98,13 +124,20 @@ pub struct Group {
     pub options: &'static [Opt],
 }
 
-/// Options out of the way until the person opens them. It is offered while one
-/// of its options is.
+/// Options that count only once the person has switched them on.
 pub struct Fold {
+    /// Also the id of the switch.
     pub id: &'static str,
-    pub title: &'static str,
-    pub about: &'static str,
+    /// Its name on a strip of tabs. Without one it stands below the rows.
+    pub tab: Option<&'static str>,
+    /// What its switch says.
+    pub label: &'static str,
+    /// What is in it, where neither the switch nor a tab names that.
+    pub about: Option<&'static str>,
+    pub offered: fn(&dyn Values) -> bool,
     pub groups: &'static [Group],
+    /// Whether each group has a tab of its own.
+    pub tabbed: bool,
 }
 
 impl Fold {
@@ -144,7 +177,9 @@ pub struct Card {
 const PLAIN: Opt = Opt {
     id: "",
     label: "",
+    caption: None,
     help: |_| Vec::new(),
+    place: Place::Line,
     entry: Entry::Toggle,
     blank: None,
     start: |_| "false".into(),
@@ -156,6 +191,8 @@ const PLAIN: Opt = Opt {
 };
 
 const AUTO: Option<Blank> = Some(Blank::Key("placeholder_room_tuning2_auto"));
+/// Nothing is done.
+const NOTHING: Option<Blank> = Some(Blank::Text("–"));
 
 fn num(text: &str) -> Result<f64, Wrong> {
     number(text).ok_or(Wrong::NoNumber)
@@ -206,8 +243,10 @@ fn needs_equalization(values: &dyn Values) -> Option<&'static str> {
     (!equalizing).then_some("studio_adv_locked_no_eq")
 }
 
-fn boosts(values: &dyn Values) -> bool {
-    number(&values.text("bass_boost_gain")).is_some_and(|gain| gain != 0.0)
+/// Where the boost begins and how wide it is means nothing without one.
+fn needs_boost(values: &dyn Values) -> Option<&'static str> {
+    let boosts = number(&values.text("bass_boost_gain")).is_some_and(|gain| gain != 0.0);
+    needs_equalization(values).or((!boosts).then_some("locked_bass_boost"))
 }
 
 fn decays(text: &str) -> Result<DecaySpec, Wrong> {
@@ -218,6 +257,16 @@ fn decays(text: &str) -> Result<DecaySpec, Wrong> {
     }
     Ok(DecaySpec::PerChannel(channels))
 }
+
+const DETAILS: Fold = Fold {
+    id: "",
+    tab: None,
+    label: "switch_own_details",
+    about: None,
+    offered: |_| true,
+    groups: &[],
+    tabbed: false,
+};
 
 pub const CARDS: &[Card] = &[
     Card {
@@ -245,31 +294,29 @@ pub const CARDS: &[Card] = &[
                 folds: &[
                     Fold {
                         id: "more_room_eq",
-                        title: "fold_more",
-                        about: "fold_room_eq_about",
+                        about: Some("fold_room_eq_about"),
+                        offered: room_eq,
                         groups: &[Group {
                             title: None,
                             options: ROOM_EQ_MORE,
                         }],
+                        ..DETAILS
                     },
                     Fold {
                         id: "more_tuning",
-                        title: "fold_more",
-                        about: "fold_tuning_about",
+                        about: Some("fold_tuning_about"),
+                        offered: tuning,
                         groups: &[Group {
                             title: None,
                             options: TUNING_MORE,
                         }],
+                        ..DETAILS
                     },
                     Fold {
                         id: "more_tuning2",
-                        title: "fold_more",
-                        about: "fold_tuning2_about",
+                        about: Some("fold_tuning2_about"),
+                        offered: tuning2,
                         groups: &[
-                            Group {
-                                title: Some("section_room_tuning2_speakers"),
-                                options: TUNING2_SPEAKERS,
-                            },
                             Group {
                                 title: Some("section_room_tuning2_band"),
                                 options: TUNING2_BAND,
@@ -282,7 +329,13 @@ pub const CARDS: &[Card] = &[
                                 title: Some("section_room_tuning2_timing"),
                                 options: TUNING2_TIMING,
                             },
+                            Group {
+                                title: Some("section_room_tuning2_speakers"),
+                                options: TUNING2_SPEAKERS,
+                            },
                         ],
+                        tabbed: true,
+                        ..DETAILS
                     },
                 ],
             },
@@ -322,6 +375,68 @@ pub const CARDS: &[Card] = &[
         ],
     },
     Card {
+        id: "advanced",
+        title: "section_advanced_options",
+        blocks: &[Block {
+            switch: None,
+            rows: &[],
+            folds: &[
+                Fold {
+                    id: "tone",
+                    tab: Some("studio_adv_tab_tone"),
+                    label: "studio_adv_apply_tone",
+                    groups: &[
+                        Group {
+                            title: Some("studio_adv_group_tone"),
+                            options: TONE,
+                        },
+                        Group {
+                            title: Some("studio_adv_group_level"),
+                            options: LEVEL,
+                        },
+                    ],
+                    ..DETAILS
+                },
+                Fold {
+                    id: "time",
+                    tab: Some("studio_adv_tab_time"),
+                    label: "studio_adv_apply_time",
+                    groups: &[Group {
+                        title: None,
+                        options: TIME,
+                    }],
+                    ..DETAILS
+                },
+                Fold {
+                    id: "output",
+                    tab: Some("studio_adv_tab_output"),
+                    label: "studio_adv_apply_output",
+                    groups: &[Group {
+                        title: None,
+                        options: OUTPUT,
+                    }],
+                    ..DETAILS
+                },
+                Fold {
+                    id: "correction",
+                    tab: Some("studio_adv_tab_correction"),
+                    label: "studio_adv_apply_correction",
+                    groups: &[
+                        Group {
+                            title: Some("studio_adv_group_correction"),
+                            options: CORRECTION,
+                        },
+                        Group {
+                            title: Some("studio_adv_group_graphs"),
+                            options: GRAPHS,
+                        },
+                    ],
+                    ..DETAILS
+                },
+            ],
+        }],
+    },
+    Card {
         id: "virtual_bass",
         title: "studio_card_virtual_bass",
         blocks: &[Block {
@@ -335,59 +450,13 @@ pub const CARDS: &[Card] = &[
             rows: VIRTUAL_BASS,
             folds: &[Fold {
                 id: "more_vbass",
-                title: "fold_more",
-                about: "fold_vbass_about",
+                about: Some("fold_vbass_about"),
                 groups: &[Group {
                     title: None,
                     options: VIRTUAL_BASS_MORE,
                 }],
+                ..DETAILS
             }],
-        }],
-    },
-    Card {
-        id: "advanced",
-        title: "section_advanced_options",
-        blocks: &[Block {
-            switch: None,
-            rows: &[],
-            folds: &[
-                Fold {
-                    id: "tone",
-                    title: "studio_adv_tab_tone",
-                    about: "fold_tone_about",
-                    groups: &[Group {
-                        title: None,
-                        options: TONE,
-                    }],
-                },
-                Fold {
-                    id: "time",
-                    title: "studio_adv_tab_time",
-                    about: "fold_time_about",
-                    groups: &[Group {
-                        title: None,
-                        options: TIME,
-                    }],
-                },
-                Fold {
-                    id: "output",
-                    title: "studio_adv_tab_output",
-                    about: "fold_output_about",
-                    groups: &[Group {
-                        title: None,
-                        options: OUTPUT,
-                    }],
-                },
-                Fold {
-                    id: "correction",
-                    title: "studio_adv_tab_correction",
-                    about: "fold_correction_about",
-                    groups: &[Group {
-                        title: None,
-                        options: CORRECTION,
-                    }],
-                },
-            ],
         }],
     },
 ];
@@ -585,6 +654,7 @@ const INPUT: &[Opt] = &[
     Opt {
         id: "test_signal_rate",
         label: "label_sweep_fs",
+        place: Place::Beside,
         entry: Entry::Number(None),
         start: |_| "48000".into(),
         offered: |values| {
@@ -630,6 +700,14 @@ fn needs_fir(values: &dyn Values) -> Option<&'static str> {
         .is("room_tuning2_mode", "zero")
         .then_some("hint_room_tuning2_fir_only")
 }
+/// Whether a rule for the automatic upper limit is chosen that has nothing to
+/// work with.
+pub fn limit_lacks_facts(values: &dyn Values) -> bool {
+    let chosen = values.is("room_tuning2_high_basis", "lenient")
+        || !values.is("room_tuning2_high_transition", "1");
+    let known = values.given("room_volume") || values.given("schroeder_freq");
+    chosen && !known && !values.given("room_tuning2_high")
+}
 fn needs_automatic_limit(values: &dyn Values) -> Option<&'static str> {
     values
         .given("room_tuning2_high")
@@ -647,7 +725,7 @@ const ROOM: &[Opt] = &[
                 _ => "tooltip_room_mode_eq",
             }]
         },
-        entry: Entry::Choice(|| {
+        entry: Entry::Segments(|| {
             keys(&[
                 ("eq", "option_room_mode_eq"),
                 ("tuning", "option_room_mode_tuning"),
@@ -694,6 +772,7 @@ const ROOM: &[Opt] = &[
     Opt {
         id: "generic_limit",
         label: "label_generic_limit",
+        place: Place::Beside,
         entry: Entry::Number(None),
         start: |config| config.generic_limit.to_string(),
         offered: legacy_range,
@@ -819,6 +898,7 @@ const ROOM: &[Opt] = &[
         label: "label_mic_calibration",
         help: |_| vec!["hint_room_mic_calibration"],
         entry: Entry::File(Pick::Curve),
+        blank: Some(Blank::Text("room-mic-calibration.csv / .txt")),
         start: |_| String::new(),
         write: |path, _, request| text(path, &mut request.config.room_mic_calibration),
         ..PLAIN
@@ -828,6 +908,7 @@ const ROOM: &[Opt] = &[
         label: "label_target_curve",
         help: |_| vec!["hint_room_target"],
         entry: Entry::File(Pick::Curve),
+        blank: Some(Blank::Text("room-target.csv / .txt")),
         start: |_| String::new(),
         write: |path, _, request| text(path, &mut request.config.room_target),
         ..PLAIN
@@ -848,6 +929,7 @@ const VOLUME: Opt = Opt {
 const SCHROEDER: Opt = Opt {
     id: "schroeder_freq",
     label: "label_schroeder_freq",
+    place: Place::Beside,
     help: |_| vec!["hint_schroeder_freq"],
     entry: Entry::Number(None),
     blank: AUTO,
@@ -877,7 +959,7 @@ const ROOM_EQ_MORE: &[Opt] = &[
     Opt {
         id: "fr_combination_method",
         label: "label_fr_combination",
-        entry: Entry::Choice(|| {
+        entry: Entry::Segments(|| {
             keys(&[
                 ("average", "option_average"),
                 ("conservative", "option_conservative"),
@@ -961,15 +1043,6 @@ const TUNING2_SPEAKERS: &[Opt] = &[
         ..LEVEL_MATCH
     },
     Opt {
-        id: "room_tuning2_fsiso",
-        label: "label_room_tuning2_fsiso",
-        entry: Entry::Number(None),
-        start: |config| config.room_tuning2_fsiso.to_string(),
-        offered: mimo,
-        write: |hz, _, request| set(&mut request.config.room_tuning2_fsiso, num(hz)?),
-        ..PLAIN
-    },
-    Opt {
         id: "room_tuning2_mimo_low",
         label: "label_room_tuning2_mimo_low",
         entry: Entry::Number(None),
@@ -982,6 +1055,16 @@ const TUNING2_SPEAKERS: &[Opt] = &[
                 num(hz)?.to_string(),
             )
         },
+        ..PLAIN
+    },
+    Opt {
+        id: "room_tuning2_fsiso",
+        label: "label_room_tuning2_fsiso",
+        place: Place::Beside,
+        entry: Entry::Number(None),
+        start: |config| config.room_tuning2_fsiso.to_string(),
+        offered: mimo,
+        write: |hz, _, request| set(&mut request.config.room_tuning2_fsiso, num(hz)?),
         ..PLAIN
     },
     Opt {
@@ -1017,6 +1100,7 @@ const TUNING2_BAND: &[Opt] = &[
     Opt {
         id: "room_tuning2_high",
         label: "label_room_tuning2_high",
+        place: Place::Beside,
         help: |_| vec!["tooltip_room_tuning2_high"],
         entry: Entry::Number(None),
         blank: AUTO,
@@ -1036,16 +1120,7 @@ const TUNING2_BAND: &[Opt] = &[
     Opt {
         id: "room_tuning2_high_basis",
         label: "label_room_tuning2_high_basis",
-        help: |values| {
-            let changed = values.is("room_tuning2_high_basis", "lenient")
-                || !values.is("room_tuning2_high_transition", "1");
-            let known = values.given("room_volume") || values.given("schroeder_freq");
-            if changed && !known {
-                vec!["hint_room_tuning2_high_needs_facts"]
-            } else {
-                vec!["tooltip_room_tuning2_high_basis"]
-            }
-        },
+        help: |_| vec!["tooltip_room_tuning2_high_basis"],
         entry: Entry::Choice(|| {
             keys(&[
                 ("strict", "option_room_tuning2_high_basis_strict"),
@@ -1067,7 +1142,7 @@ const TUNING2_BAND: &[Opt] = &[
         id: "room_tuning2_high_transition",
         label: "label_room_tuning2_high_transition",
         help: |_| vec!["tooltip_room_tuning2_high_transition"],
-        entry: Entry::Choice(|| vec![("1", fixed("×1")), ("2", fixed("×2")), ("4", fixed("×4"))]),
+        entry: Entry::Segments(|| vec![("1", fixed("×1")), ("2", fixed("×2")), ("4", fixed("×4"))]),
         start: |config| config.room_tuning2_high_transition.to_string(),
         offered: tuning2,
         locked: needs_automatic_limit,
@@ -1357,7 +1432,7 @@ const VIRTUAL_BASS: &[Opt] = &[
                 _ => "tooltip_vbass_target_standard",
             }]
         },
-        entry: Entry::Choice(|| {
+        entry: Entry::Segments(|| {
             keys(&[
                 ("standard", "option_vbass_target_standard"),
                 ("harman", "option_vbass_target_harman"),
@@ -1384,7 +1459,7 @@ const VIRTUAL_BASS_MORE: &[Opt] = &[
         id: "vbass_polarity",
         label: "vbass_polarity",
         help: |_| vec!["vbass_polarity_tooltip"],
-        entry: Entry::Choice(|| {
+        entry: Entry::Segments(|| {
             keys(&[
                 ("auto", "vbass_polarity_auto"),
                 ("normal", "vbass_polarity_normal"),
@@ -1401,17 +1476,9 @@ const VIRTUAL_BASS_MORE: &[Opt] = &[
 
 const TONE: &[Opt] = &[
     Opt {
-        id: "target_level",
-        label: "studio_adv_label_target_level",
-        help: |_| vec!["tooltip_target_level"],
-        entry: Entry::Number(Some("studio_adv_unit_db")),
-        start: |_| String::new(),
-        write: |db, _, request| set(&mut request.config.target_level, Some(num(db)?)),
-        ..PLAIN
-    },
-    Opt {
         id: "bass_boost_gain",
         label: "label_bass_boost",
+        caption: Some("studio_adv_gain"),
         help: |_| vec!["tooltip_bass_boost"],
         entry: Entry::Number(Some("studio_adv_unit_db")),
         start: |config| config.bass_boost_gain.to_string(),
@@ -1422,20 +1489,22 @@ const TONE: &[Opt] = &[
     Opt {
         id: "bass_boost_fc",
         label: "label_fc",
+        caption: Some("label_fc"),
+        place: Place::Beside,
         entry: Entry::Number(Some("studio_adv_unit_hz")),
         start: |config| config.bass_boost_fc.to_string(),
-        offered: boosts,
-        locked: needs_equalization,
+        locked: needs_boost,
         write: |hz, _, request| set(&mut request.config.bass_boost_fc, num(hz)?),
         ..PLAIN
     },
     Opt {
         id: "bass_boost_q",
         label: "label_q",
+        caption: Some("label_q"),
+        place: Place::Beside,
         entry: Entry::Number(None),
         start: |config| config.bass_boost_q.to_string(),
-        offered: boosts,
-        locked: needs_equalization,
+        locked: needs_boost,
         write: |q, _, request| set(&mut request.config.bass_boost_q, num(q)?),
         ..PLAIN
     },
@@ -1447,6 +1516,19 @@ const TONE: &[Opt] = &[
         start: |config| config.tilt.to_string(),
         locked: needs_equalization,
         write: |tilt, _, request| set(&mut request.config.tilt, num(tilt)?),
+        ..PLAIN
+    },
+];
+
+const LEVEL: &[Opt] = &[
+    Opt {
+        id: "target_level",
+        label: "studio_adv_label_target_level",
+        help: |_| vec!["tooltip_target_level"],
+        entry: Entry::Number(Some("studio_adv_unit_db")),
+        blank: NOTHING,
+        start: |_| String::new(),
+        write: |db, _, request| set(&mut request.config.target_level, Some(num(db)?)),
         ..PLAIN
     },
     Opt {
@@ -1482,6 +1564,7 @@ const TONE: &[Opt] = &[
     Opt {
         id: "channel_balance_db",
         label: "studio_adv_gain",
+        place: Place::Beside,
         entry: Entry::Number(Some("studio_adv_unit_db")),
         start: |_| "0".into(),
         offered: |values| values.is("channel_balance", "number"),
@@ -1545,16 +1628,12 @@ const TIME: &[Opt] = &[
         ..PLAIN
     },
     Opt {
-        id: "decay_per_channel",
-        label: "studio_adv_label_decay_channels",
-        ..PLAIN
-    },
-    Opt {
         id: "decay",
         label: "studio_adv_label_decay",
         entry: Entry::Number(Some("studio_adv_unit_ms")),
+        blank: NOTHING,
         start: |_| String::new(),
-        offered: |values| !values.on("decay_per_channel"),
+        locked: |values| values.on("decay_per_channel").then_some("locked_decay"),
         write: |ms, _, request| {
             let seconds = num(ms)? / 1000.0;
             set(&mut request.config.decay, Some(DecaySpec::Uniform(seconds)))
@@ -1562,8 +1641,14 @@ const TIME: &[Opt] = &[
         ..PLAIN
     },
     Opt {
+        id: "decay_per_channel",
+        label: "checkbox_per_channel",
+        place: Place::Beside,
+        ..PLAIN
+    },
+    Opt {
         id: "decay_channels",
-        label: "label_decay",
+        label: "studio_adv_label_decay_channels",
         entry: Entry::PerSpeaker,
         start: |_| String::new(),
         offered: |values| values.on("decay_per_channel"),
@@ -1574,28 +1659,44 @@ const TIME: &[Opt] = &[
 
 const OUTPUT: &[Opt] = &[
     Opt {
-        id: "fs",
-        label: "studio_adv_label_resample",
-        help: |_| vec!["tooltip_resample"],
-        entry: Entry::Choice(|| {
-            let mut entries = keys(&[("", "option_resample_none")]);
-            entries.extend([
-                ("44100", fixed("44100 Hz")),
-                ("48000", fixed("48000 Hz")),
-                ("88200", fixed("88200 Hz")),
-                ("96000", fixed("96000 Hz")),
-                ("176400", fixed("176400 Hz")),
-                ("192000", fixed("192000 Hz")),
-                ("352800", fixed("352800 Hz")),
-                ("384000", fixed("384000 Hz")),
-            ]);
-            entries
-        }),
-        start: |_| String::new(),
-        write: |rate, _, request| {
-            let rate = rate.parse().map_err(|_| Wrong::NoNumber)?;
-            set(&mut request.config.fs, Some(rate))
+        id: "jamesdsp",
+        label: "JamesDSP",
+        place: Place::Tile("jamesdsp.wav"),
+        write: |on, _, request| sets(on, &mut request.config.jamesdsp),
+        ..PLAIN
+    },
+    Opt {
+        id: "hangloose",
+        label: "Hangloose",
+        place: Place::Tile("Hangloose/"),
+        write: |on, _, request| sets(on, &mut request.config.hangloose),
+        ..PLAIN
+    },
+    Opt {
+        id: "output_truehd_layouts",
+        label: "studio_adv_truehd",
+        place: Place::Tile("truehd_11ch · truehd_13ch"),
+        write: |on, _, request| sets(on, &mut request.config.output_truehd_layouts),
+        ..PLAIN
+    },
+    Opt {
+        id: "sofa",
+        label: "SOFA",
+        place: Place::Tile("brir.sofa"),
+        help: |_| vec!["tooltip_sofa"],
+        write: |on, _, request| sets(on, &mut request.config.sofa),
+        ..PLAIN
+    },
+    Opt {
+        id: "sofa_split_headphone_eq",
+        label: "studio_adv_sofa_split",
+        place: Place::Tile("brir-no-headphone-eq.sofa · headphone-eq.wav"),
+        help: |_| vec!["tooltip_sofa_split_headphone_eq"],
+        locked: |values| {
+            let ready = values.on("sofa") && values.on("do_headphone_compensation");
+            (!ready).then_some("tooltip_sofa_split_locked")
         },
+        write: |on, _, request| sets(on, &mut request.config.sofa_split_headphone_eq),
         ..PLAIN
     },
     Opt {
@@ -1642,7 +1743,9 @@ const OUTPUT: &[Opt] = &[
                 (around, format.channels.len())
             });
             let formats = formats.iter();
-            formats.map(|f| (f.id, fixed(f.name))).collect()
+            formats
+                .map(|f| (f.id, fixed(f.name), f.file_name))
+                .collect()
         }),
         start: |_| String::new(),
         offered: |values| values.is("layout_files", "listed"),
@@ -1685,39 +1788,33 @@ const OUTPUT: &[Opt] = &[
         ..PLAIN
     },
     Opt {
-        id: "sofa",
-        label: "checkbox_sofa",
-        help: |_| vec!["tooltip_sofa"],
-        write: |on, _, request| sets(on, &mut request.config.sofa),
+        id: "resample",
+        label: "studio_adv_label_resample",
+        help: |_| vec!["tooltip_resample"],
         ..PLAIN
     },
     Opt {
-        id: "sofa_split_headphone_eq",
-        label: "checkbox_sofa_split_headphone_eq",
-        help: |_| vec!["tooltip_sofa_split_headphone_eq"],
-        locked: |values| {
-            let ready = values.on("sofa") && values.on("do_headphone_compensation");
-            (!ready).then_some("tooltip_sofa_split_locked")
+        id: "fs",
+        label: "studio_adv_label_resample",
+        place: Place::Beside,
+        entry: Entry::Choice(|| {
+            vec![
+                ("44100", fixed("44100 Hz")),
+                ("48000", fixed("48000 Hz")),
+                ("88200", fixed("88200 Hz")),
+                ("96000", fixed("96000 Hz")),
+                ("176400", fixed("176400 Hz")),
+                ("192000", fixed("192000 Hz")),
+                ("352800", fixed("352800 Hz")),
+                ("384000", fixed("384000 Hz")),
+            ]
+        }),
+        start: |_| "48000".into(),
+        offered: |values| values.on("resample"),
+        write: |rate, _, request| {
+            let rate = rate.parse().map_err(|_| Wrong::NoNumber)?;
+            set(&mut request.config.fs, Some(rate))
         },
-        write: |on, _, request| sets(on, &mut request.config.sofa_split_headphone_eq),
-        ..PLAIN
-    },
-    Opt {
-        id: "jamesdsp",
-        label: "checkbox_jamesdsp",
-        write: |on, _, request| sets(on, &mut request.config.jamesdsp),
-        ..PLAIN
-    },
-    Opt {
-        id: "hangloose",
-        label: "checkbox_hangloose",
-        write: |on, _, request| sets(on, &mut request.config.hangloose),
-        ..PLAIN
-    },
-    Opt {
-        id: "output_truehd_layouts",
-        label: "checkbox_truehd_layouts",
-        write: |on, _, request| sets(on, &mut request.config.output_truehd_layouts),
         ..PLAIN
     },
     Opt {
@@ -1749,6 +1846,7 @@ const CORRECTION: &[Opt] = &[
     Opt {
         id: "mic_deviation_strength",
         label: "label_strength",
+        place: Place::Beside,
         entry: Entry::Number(None),
         start: |config| config.mic_deviation_strength.to_string(),
         offered: corrects_microphones,
@@ -1758,17 +1856,19 @@ const CORRECTION: &[Opt] = &[
     Opt {
         id: "mic_deviation_debug_plots",
         label: "checkbox_mic_deviation_debug_plots",
+        place: Place::Beside,
         offered: corrects_microphones,
         write: |on, _, request| sets(on, &mut request.config.mic_deviation_debug_plots),
         ..PLAIN
     },
-    Opt {
-        id: "interactive_plots",
-        label: "checkbox_interactive_plots",
-        write: |on, _, request| sets(on, &mut request.config.interactive_plots),
-        ..PLAIN
-    },
 ];
+
+const GRAPHS: &[Opt] = &[Opt {
+    id: "interactive_plots",
+    label: "checkbox_interactive_plots",
+    write: |on, _, request| sets(on, &mut request.config.interactive_plots),
+    ..PLAIN
+}];
 
 // ---- The whole table
 

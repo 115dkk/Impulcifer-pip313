@@ -1,21 +1,18 @@
 //! Rebuilding output files from the ones that are left: what is there and what is
 //! missing first, then the run.
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{Card, Parts};
-use crate::desk::{
-    Check, Desk, JobKind, JobResult, JobStatus, RecoveryOptions, RecoveryPlan, RecoveryResult,
-};
+use crate::desk::{Check, Desk, JobKind, RecoveryOptions, RecoveryPlan};
 use crate::form::{on_typing, text_input, typed};
 use crate::jobs::{self, JobNews, Jobs};
-use crate::problem::Trouble;
 use crate::strings::{label, t, tf};
 use crate::theme::{self, Colors};
-use crate::widgets::{self, Pick, Tone, row, rows, wide_row};
+use crate::widgets::{self, Help, Label, Pick, Tone, row, rows};
 
 pub struct Recovery {
     desk: Desk,
@@ -25,7 +22,6 @@ pub struct Recovery {
     remove_silent_channels: bool,
     /// What would be made of the folder with the options as they are now.
     plan: Check<(String, RecoveryOptions), RecoveryPlan>,
-    refused: Option<Trouble>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -58,7 +54,6 @@ impl Recovery {
             include_hangloose: false,
             remove_silent_channels: false,
             plan: Check::default(),
-            refused: None,
             _subscriptions: subscriptions,
         }
     }
@@ -72,7 +67,6 @@ impl Recovery {
 
     /// Looks at the folder again: which files are there, and which would be made.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refused = None;
         let folder = typed(&self.folder, cx);
         let question = (!folder.is_empty()).then(|| (folder, self.options()));
         self.plan.follow(
@@ -95,14 +89,13 @@ impl Recovery {
         let Some((folder, options)) = self.ready().cloned() else {
             return;
         };
-        self.refused = None;
         jobs::start(
             &self.jobs,
             JobKind::OutputRecovery,
             |desk, withdrawn, cx| desk.start_recovery(folder, options, withdrawn, cx),
             window,
             cx,
-            |page, answer, _, _| page.refused = answer.err().map(Trouble::from),
+            |_, _, _, _| {},
         );
         cx.notify();
     }
@@ -113,8 +106,13 @@ impl Recovery {
         Parts {
             title: t(cx, "studio_recovery_title"),
             subtitle: t(cx, "studio_recovery_subtitle"),
-            trouble: self.refused.as_ref().map(|trouble| trouble.problem(cx)),
-            actions: vec![self.action(cx)],
+            trouble: None,
+            main: Some(self.action(cx)),
+            others: Vec::from_iter(widgets::result_button(
+                &self.jobs,
+                JobKind::OutputRecovery,
+                cx,
+            )),
             cards: vec![
                 Card {
                     title: t(cx, "recovery_card_source"),
@@ -135,134 +133,73 @@ impl Recovery {
         }
     }
 
-    fn action(&self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.jobs.read(cx).busy_with();
-        let restoring = busy == Some(JobKind::OutputRecovery);
-        let ready = self.ready().is_some() && busy.is_none();
-        let key = if restoring {
-            "recovery_running_action"
-        } else {
-            "recovery_action"
-        };
-        widgets::main_button("restore", t(cx, key))
-            .loading(restoring)
+    fn action(&self, cx: &mut Context<Self>) -> Button {
+        let free = self.jobs.read(cx).is_free_for(JobKind::OutputRecovery);
+        let ready = self.ready().is_some() && free;
+        let button = widgets::main_button("restore", t(cx, "recovery_action"));
+        widgets::action(button, cx)
             .disabled(!ready)
             .on_click(cx.listener(|page, _, window, cx| page.restore(window, cx)))
-            .into_any_element()
     }
 
     fn source_card(&self, cx: &App) -> AnyElement {
-        let folder = label(cx, "recovery_source_label");
+        let name = label(cx, "recovery_source_label");
         let field = widgets::path_field(
             "recovery-folder",
-            folder.clone(),
+            name.clone(),
             &self.folder,
             Pick::Folder,
+            false,
             cx,
         );
-        let hint = t(cx, "recovery_source_hint");
-        rows([wide_row(folder, Some(hint), field, cx)], cx).into_any_element()
+        let help = Help::of(&["recovery_source_hint"], cx);
+        row(&Label::new("recovery-folder", name).help(help), field, cx)
     }
 
     fn options_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let hangloose = t(cx, "recovery_include_hangloose");
-        let hint = format!(
-            "{} {}",
-            t(cx, "recovery_include_hangloose_hint"),
-            t(cx, "recovery_preserve_hint")
+        let help = Help::of(
+            &["recovery_include_hangloose_hint", "recovery_preserve_hint"],
+            cx,
         );
-        let silent = t(cx, "checkbox_remove_silent_channels");
+        let hangloose =
+            Label::new("include-hangloose", t(cx, "recovery_include_hangloose")).help(help);
+        let help = Help::of(&["tooltip_remove_silent_channels"], cx);
+        let silent =
+            Label::new("remove-silent", t(cx, "checkbox_remove_silent_channels")).help(help);
         let lines = [
-            row(
-                hangloose.clone(),
-                Some(hint.into()),
-                widgets::switch(
-                    "include-hangloose",
-                    hangloose,
-                    self.include_hangloose,
-                    cx.listener(|page, on, window, cx| {
-                        page.include_hangloose = *on;
-                        page.look(window, cx);
-                    }),
-                ),
-                cx,
+            widgets::check(
+                &hangloose,
+                self.include_hangloose,
+                cx.listener(|page, on, window, cx| {
+                    page.include_hangloose = *on;
+                    page.look(window, cx);
+                }),
             ),
-            row(
-                silent.clone(),
-                Some(t(cx, "tooltip_remove_silent_channels")),
-                widgets::switch(
-                    "remove-silent",
-                    silent,
-                    self.remove_silent_channels,
-                    cx.listener(|page, on, window, cx| {
-                        page.remove_silent_channels = *on;
-                        page.look(window, cx);
-                    }),
-                ),
-                cx,
+            widgets::check(
+                &silent,
+                self.remove_silent_channels,
+                cx.listener(|page, on, window, cx| {
+                    page.remove_silent_channels = *on;
+                    page.look(window, cx);
+                }),
             ),
         ];
-        rows(lines, cx).into_any_element()
+        rows(lines.map(IntoElement::into_any_element)).into_any_element()
     }
 
+    /// What is there and what is missing.
     fn result_card(&self, cx: &App) -> AnyElement {
-        let column = v_flex().w_full().py(theme::SPACE_3).gap(theme::SPACE_3);
-        let job = self.jobs.read(cx).of(JobKind::OutputRecovery);
-        let done = job.and_then(|job| match &job.view.result {
-            Some(JobResult::OutputRecovery(result)) => Some(result),
-            _ => None,
-        });
-        let failed = job.filter(|job| job.view.status == JobStatus::Failed);
-        let column = column
-            .when_some(done, |column, result| {
-                column.child(self.outcome(result, cx))
-            })
-            .children(failed.and_then(|job| {
-                let error = job.view.error.as_ref()?;
-                Some(widgets::problem_note(
-                    &crate::problem::problem(error, cx),
-                    cx,
-                ))
-            }));
         match &self.plan.answer {
             None if self.plan.is_asked() => {
-                column.child(widgets::muted(t(cx, "recovery_inventory_planning"), cx))
+                widgets::muted(t(cx, "recovery_inventory_planning"), cx).into_any_element()
             }
-            None => column.child(widgets::muted(t(cx, "recovery_idle_detail"), cx)),
-            Some(Err(error)) => column.child(widgets::problem_note(
-                &crate::problem::problem(error, cx),
-                cx,
-            )),
-            Some(Ok(plan)) => column.child(ledger(plan, cx)),
+            None => widgets::muted(t(cx, "recovery_idle_detail"), cx).into_any_element(),
+            Some(Err(error)) => {
+                let problem = crate::problem::problem(error, cx);
+                widgets::problem_note(&problem, cx).into_any_element()
+            }
+            Some(Ok(plan)) => ledger(plan, cx).into_any_element(),
         }
-        .into_any_element()
-    }
-
-    fn outcome(&self, result: &RecoveryResult, cx: &App) -> Div {
-        let text = tf(
-            cx,
-            "recovery_success_summary",
-            &[
-                ("source", source_name(&result.source_kind)),
-                ("sample_rate", &result.sample_rate.to_string()),
-                ("samples", &result.sample_count.to_string()),
-                ("created", &result.created_files.len().to_string()),
-                ("existing", &result.existing_files.len().to_string()),
-            ],
-        );
-        v_flex().w_full().gap(theme::SPACE_2).child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap(theme::SPACE_3)
-                .child(widgets::pill(
-                    t(cx, "webview_status_succeeded"),
-                    Tone::Good,
-                    cx,
-                ))
-                .child(widgets::muted(text, cx).flex_1().min_w(px(200.0)))
-                .children(widgets::open_output(&self.jobs, &self.desk, cx)),
-        )
     }
 }
 
@@ -317,9 +254,10 @@ fn ledger(plan: &RecoveryPlan, cx: &App) -> Div {
         h_flex()
             .w_full()
             .gap(theme::SPACE_3)
+            .px(theme::SPACE_3)
             .py(px(5.0))
-            .border_t_1()
-            .border_color(c.hairline)
+            .rounded(theme::RADIUS)
+            .bg(c.plate())
             .child(widgets::code(name, cx).flex_1().min_w_0().truncate())
             .child(widgets::pill(t(cx, state), tone, cx))
     });
@@ -327,10 +265,10 @@ fn ledger(plan: &RecoveryPlan, cx: &App) -> Div {
         .w_full()
         .gap(theme::SPACE_3)
         .child(head)
-        .child(v_flex().w_full().children(files))
+        .child(v_flex().w_full().gap(px(4.0)).children(files))
 }
 
-fn source_name(kind: &str) -> &str {
+pub fn source_name(kind: &str) -> &str {
     match kind {
         "hangloose" => "Hangloose",
         "hrir" => "hrir.wav",

@@ -50,7 +50,7 @@ fn dialog<V: Render>(
                 window.close_dialog(cx);
             });
         confirm::with_own_buttons(dialog)
-            .width(px(640.0))
+            .width(px(660.0))
             .title(t(cx, title))
             .child(sheet.clone())
             .footer(DialogFooter::new().child(cancel).child(ok))
@@ -65,7 +65,6 @@ fn list(
     scroll: &ScrollHandle,
     rest: Pixels,
     window: &Window,
-    cx: &App,
 ) -> AnyElement {
     use gpui_kit::component::scroll::ScrollableElement as _;
     let room = (window.viewport_size().height - rest).clamp(px(140.0), px(480.0));
@@ -79,7 +78,7 @@ fn list(
                 .max_h(room)
                 .overflow_y_scroll()
                 .track_scroll(scroll)
-                .child(widgets::rows(lines, cx).pr(theme::SPACE_4)),
+                .child(widgets::rows(lines).pr(theme::SPACE_4)),
         )
         .vertical_scrollbar(scroll)
         .into_any_element()
@@ -239,8 +238,9 @@ impl Measurements {
         sides
             .map(|((side, key), id)| {
                 let label = label(cx, key);
-                let select = side.select(id, label.clone());
-                widgets::row(label, None, div().w(px(280.0)).child(select), cx)
+                let select = side.select(id, label.clone(), cx);
+                let side = widgets::Label::new(id, label);
+                widgets::row(&side, div().w(px(280.0)).child(select), cx)
             })
             .collect()
     }
@@ -257,35 +257,33 @@ impl Render for Measurements {
         if purpose == Purpose::Brir && self.file.format == ExternalFormat::Dirac {
             hints.push("hint_brir_file_dirac");
         }
-        let hint = hints.iter().map(|key| t(cx, key)).collect::<Vec<_>>();
         let lines: Vec<_> = self
             .lines
             .iter()
             .enumerate()
             .map(|(at, line)| {
-                let about = line.subwoofer.then(|| {
-                    let key = match purpose {
-                        Purpose::Brir => "brir_file_subwoofer",
-                        _ => "room_file_subwoofer",
-                    };
-                    t(cx, key)
+                let about = line.subwoofer.then_some(match purpose {
+                    Purpose::Brir => "brir_file_subwoofer",
+                    _ => "room_file_subwoofer",
                 });
                 let named =
                     |key: &str| SharedString::from(format!("{}: {}", line.name, t(cx, key)));
-                let speaker = line
-                    .speaker
-                    .select(("assign-speaker", at), named("room_file_col_speaker"));
+                let speaker =
+                    line.speaker
+                        .select(("assign-speaker", at), named("room_file_col_speaker"), cx);
                 let unused = line.speaker.value(cx).is_empty();
                 let control = h_flex()
                     .gap(theme::SPACE_2)
                     .child(div().w(SPEAKER_WIDTH).child(speaker))
                     .when_some(line.ears.as_ref(), |line, ears| {
                         let ears = ears
-                            .select(("assign-ears", at), named("room_file_col_ear"))
+                            .select(("assign-ears", at), named("room_file_col_ear"), cx)
                             .disabled(unused);
                         line.child(div().w(EAR_WIDTH).child(ears))
                     });
-                widgets::row(line.name.clone(), about, control, cx)
+                let help = widgets::Help::of(about.as_slice(), cx);
+                let label = widgets::Label::new(("assign-line", at), line.name.clone());
+                widgets::row(&label.help(help), control, cx)
             })
             .collect();
         let problem = self.assigned(cx).problem(&self.file);
@@ -294,12 +292,16 @@ impl Render for Measurements {
         v_flex()
             .w_full()
             .gap(theme::SPACE_3)
-            .child(widgets::muted(hint.join(" "), cx))
+            .child(
+                widgets::Label::new("assign-about", label(cx, "label_room_measurement_file"))
+                    .help(widgets::Help::of(&hints, cx))
+                    .show(cx),
+            )
             .when(!sides.is_empty(), |column| {
-                column.child(widgets::rows(sides, cx))
+                column.child(widgets::rows(sides))
             })
             .when(!lines.is_empty(), |column| {
-                column.child(list("assign-lines", lines, &self.scroll, rest, window, cx))
+                column.child(list("assign-lines", lines, &self.scroll, rest, window))
             })
             .children(
                 problem
@@ -360,23 +362,21 @@ impl Render for Sweeps {
         let lines = lines.map(|(at, (start, speaker))| {
             let (index, seconds) = ((at + 1).to_string(), format!("{start:.2}"));
             let name = tf(cx, "sweep_at", &[("index", &index), ("seconds", &seconds)]);
-            let select = speaker.select(("sweep", at), name.clone());
-            widgets::row(name, None, div().w(SPEAKER_WIDTH).child(select), cx)
+            let select = speaker.select(("sweep", at), name.clone(), cx);
+            let label = widgets::Label::new(("sweep-line", at), name);
+            widgets::row(&label, div().w(SPEAKER_WIDTH).child(select), cx)
         });
         let lines = lines.collect();
         let problem = measured::order_problem(&self.order(cx));
         v_flex()
             .w_full()
             .gap(theme::SPACE_3)
-            .child(widgets::muted(t(cx, "sweeps_hint"), cx))
-            .child(list(
-                "sweep-lines",
-                lines,
-                &self.scroll,
-                px(240.0),
-                window,
-                cx,
-            ))
+            .child(
+                widgets::Label::new("assign-about", label(cx, "label_brir_recording_speakers"))
+                    .help(widgets::Help::of(&["sweeps_hint"], cx))
+                    .show(cx),
+            )
+            .child(list("sweep-lines", lines, &self.scroll, px(240.0), window))
             .children(
                 problem
                     .map(|problem| widgets::problem_note(&Trouble::from(problem).problem(cx), cx)),

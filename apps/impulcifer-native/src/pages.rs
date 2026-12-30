@@ -8,6 +8,7 @@ pub mod recovery;
 pub mod settings;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::{AnyElement, App, SharedString};
 
 use crate::problem::Problem;
@@ -71,8 +72,10 @@ pub struct Parts {
     pub subtitle: SharedString,
     /// Why the last action did not start. It stands beside the actions.
     pub trouble: Option<Problem>,
-    /// The page's actions, the main one last.
-    pub actions: Vec<AnyElement>,
+    /// The action the page is for.
+    pub main: Option<Button>,
+    /// What else can be done, before the main action.
+    pub others: Vec<AnyElement>,
     pub cards: Vec<Card>,
 }
 

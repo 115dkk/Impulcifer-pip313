@@ -72,10 +72,23 @@ fn brir_result_carries_the_alignment_report() {
     ] {
         assert!(report[key].is_number(), "{key}: {report}");
     }
-    assert!(has_log(&poll, "cli_itd_report"));
+    // The head of the demo is turned to the right, which is negative.
+    let yaw = report["yaw_deg"].as_f64().unwrap();
+    assert!(yaw <= -3.0, "{report}");
+    let turned = format!("{:.1}° to the right", -yaw);
+    for key in ["cli_itd_report_right", "cli_itd_head_turned_right"] {
+        let event = poll.events.iter().find(|event| event.payload["key"] == key);
+        let event = event.unwrap_or_else(|| panic!("no {key}"));
+        let message = event.payload["message"].as_str().unwrap();
+        assert!(message.contains(&format!(" {turned}")), "{message}");
+    }
     assert!(has_log(&poll, "cli_itd_pairing") || has_log(&poll, "cli_itd_pairing_warning"));
     let readme = std::fs::read_to_string(temp.0.join("README.md")).unwrap();
     assert!(readme.contains("## Interaural time differences"));
+    assert!(
+        readme.contains(&format!("Head turned {turned}")),
+        "{readme}"
+    );
 }
 
 #[test]

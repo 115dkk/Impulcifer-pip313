@@ -4,13 +4,11 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{Disableable as _, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::confirm;
 use crate::desk::{
-    Desk, InstallKind, JobKind, JobResult, JobStatus, Latest, ProjectLink, Severity, UpdateInfo,
-    UpdateRequest,
+    Desk, InstallKind, JobKind, JobResult, Latest, ProjectLink, Severity, UpdateInfo, UpdateRequest,
 };
 use crate::jobs::{self, Jobs};
 use crate::problem::Trouble;
@@ -26,6 +24,8 @@ pub struct Updates {
     /// Whether the person asked, and so wants to hear of no news too.
     asked: bool,
     answer: Option<Result<UpdateInfo, Trouble>>,
+    /// Whether a newer version was found that the person has not been told of yet.
+    untold: bool,
     installing: Latest,
     refused: Option<Trouble>,
     _subscription: Subscription,
@@ -36,6 +36,7 @@ impl Updates {
         desk: Desk,
         install: InstallKind,
         jobs: Entity<Jobs>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -44,9 +45,13 @@ impl Updates {
             checking: Latest::default(),
             asked: false,
             answer: None,
+            untold: false,
             installing: Latest::default(),
             refused: None,
-            _subscription: cx.observe(&jobs, |_, _, cx| cx.notify()),
+            _subscription: cx.observe_in(&jobs, window, |updates, _, window, cx| {
+                updates.tell(window, cx);
+                cx.notify();
+            }),
             jobs,
         }
     }
@@ -63,12 +68,28 @@ impl Updates {
         let request = self.desk.check_for_updates(cx);
         self.checking
             .ask(request, window, cx, |updates, answer, window, cx| {
-                let newer = matches!(&answer, Ok(info) if info.update_available);
-                updates.answer = Some(answer.map_err(Trouble::from));
-                if newer {
-                    show(&cx.entity(), window, cx);
-                }
+                updates.heard(answer.map_err(Trouble::from), window, cx);
             });
+    }
+
+    pub fn heard(
+        &mut self,
+        answer: Result<UpdateInfo, Trouble>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.untold = matches!(&answer, Ok(info) if info.update_available);
+        self.answer = Some(answer);
+        self.tell(window, cx);
+    }
+
+    /// Tells of the newer version. The person is not disturbed at a job for it: it
+    /// waits until the dialog of the job is closed.
+    fn tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.untold && self.jobs.read(cx).shown.is_none() {
+            self.untold = false;
+            show(&cx.entity(), window, cx);
+        }
     }
 
     /// What there is to say on the page about the last check.
@@ -99,7 +120,12 @@ impl Updates {
         self.install == InstallKind::Velopack
     }
 
-    fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.jobs.read(cx).is_free_for(JobKind::Update) {
+            return;
+        }
+        // The dialog of the job takes the place of this one.
+        window.close_dialog(cx);
         let Some(info) = self.found() else { return };
         let request = UpdateRequest {
             latest_version: info.latest_version.clone().unwrap_or_default(),
@@ -112,7 +138,8 @@ impl Updates {
             |desk, withdrawn, cx| desk.start_update(request, withdrawn, cx),
             window,
             cx,
-            |updates, answer, _, _| updates.refused = answer.err().map(Trouble::from),
+            // The dialog of the job says why it did not start.
+            |_, _, _, _| {},
         );
         cx.notify();
     }
@@ -129,7 +156,7 @@ impl Updates {
     }
 
     /// Whether the new version is downloaded and waits for a restart.
-    fn is_staged(&self, cx: &App) -> bool {
+    pub fn is_staged(&self, cx: &App) -> bool {
         self.jobs
             .read(cx)
             .of(JobKind::Update)
@@ -157,8 +184,6 @@ impl Updates {
                 ("latest", info.latest_version.as_deref().unwrap_or_default()),
             ],
         );
-        let jobs = self.jobs.read(cx);
-        let job = jobs.of(JobKind::Update);
         v_flex()
             .w_full()
             .gap(theme::SPACE_3)
@@ -179,9 +204,7 @@ impl Updates {
                     .px(theme::SPACE_3)
                     .py(theme::SPACE_2)
                     .rounded(theme::RADIUS)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.base)
+                    .bg(if c.dark { c.window } else { c.field })
                     .text_size(theme::TEXT_META)
                     .children(notes.lines().map(|line| {
                         div()
@@ -189,55 +212,53 @@ impl Updates {
                             .child(SharedString::from(line.to_owned()))
                     })),
             )
-            .when_some(job, |column, job| {
-                column
-                    .child(jobs::progress("update-progress", job, cx))
-                    .child(if self.is_staged(cx) {
-                        widgets::muted(t(cx, "update_restart_message"), cx)
-                    } else if job.view.status == JobStatus::Failed {
-                        div().text_color(c.danger).child(jobs::state_line(job, cx))
-                    } else {
-                        widgets::muted(jobs::state_line(job, cx), cx)
-                    })
-            })
-            .children(
-                self.refused
-                    .as_ref()
-                    .map(|trouble| widgets::problem_note(&trouble.problem(cx), cx)),
-            )
             .into_any_element()
+    }
+
+    /// Why the new version could not be put in place.
+    pub fn trouble(&self, cx: &App) -> Option<AnyElement> {
+        let trouble = self.refused.as_ref()?;
+        Some(widgets::problem_note(&trouble.problem(cx), cx).into_any_element())
     }
 
     fn footer(updates: &Entity<Self>, cx: &App) -> DialogFooter {
         let this = updates.read(cx);
-        let busy = this.installing.is_waiting() || this.jobs.read(cx).busy_with().is_some();
+        let free = this.jobs.read(cx).is_free_for(JobKind::Update);
+        let busy = this.installing.is_waiting() || !free;
         let later = widgets::button("later", t(cx, "update_button_later"))
             .on_click(|_, window, cx| window.close_dialog(cx));
-        let target = updates.clone();
         let main = if !this.installs_here() {
             let desk = this.desk.clone();
-            widgets::main_button("open-release", t(cx, "action_open_release")).on_click(
-                move |_, window, cx| {
+            widgets::main_button("open-release", t(cx, "action_open_release"))
+                .on_click(move |_, window, cx| {
                     desk.open_link(ProjectLink::Releases);
                     window.close_dialog(cx);
-                },
-            )
-        } else if this.is_staged(cx) {
-            widgets::main_button("restart", t(cx, "action_restart"))
-                .disabled(this.installing.is_waiting())
-                .on_click(move |_, window, cx| {
-                    target.update(cx, |updates, cx| updates.restart(window, cx));
                 })
+                .into_any_element()
+        } else if this.is_staged(cx) {
+            restart_button(updates, cx)
         } else {
+            let target = updates.clone();
             widgets::main_button("install", t(cx, "action_install_update"))
-                .loading(busy)
                 .disabled(busy)
                 .on_click(move |_, window, cx| {
                     target.update(cx, |updates, cx| updates.download(window, cx));
                 })
+                .into_any_element()
         };
         DialogFooter::new().child(later).child(main)
     }
+}
+
+/// Ends the app and starts the version that has been downloaded.
+pub fn restart_button(updates: &Entity<Updates>, cx: &App) -> AnyElement {
+    let target = updates.clone();
+    widgets::main_button("restart", t(cx, "action_restart"))
+        .disabled(updates.read(cx).installing.is_waiting())
+        .on_click(move |_, window, cx| {
+            target.update(cx, |updates, cx| updates.restart(window, cx));
+        })
+        .into_any_element()
 }
 
 /// Tells of the version that was found.

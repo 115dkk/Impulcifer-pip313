@@ -3,15 +3,17 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::{Card, Parts};
-use crate::desk::{Bootstrap, Desk, InstallKind, Latest, ProjectLink, SystemInfo};
+use crate::desk::{Bootstrap, Desk, InstallKind, JobKind, Latest, ProjectLink, SystemInfo};
+use crate::jobs::Jobs;
 use crate::strings::{label, t};
 use crate::theme::{self, Colors};
 use crate::updates::Updates;
-use crate::widgets::{self, rows};
+use crate::widgets;
 
 /// Drawn for each size, so that the thin lines survive in the small ones.
 static LOGOS: [(f32, &[u8]); 5] = [
@@ -47,6 +49,7 @@ const CONTRIBUTORS: [(&str, &str); 4] = [
 pub struct Info {
     desk: Desk,
     updates: Entity<Updates>,
+    jobs: Entity<Jobs>,
     version: &'static str,
     install: InstallKind,
     asking: Latest,
@@ -59,6 +62,7 @@ impl Info {
         desk: Desk,
         boot: &Bootstrap,
         updates: Entity<Updates>,
+        jobs: Entity<Jobs>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -69,6 +73,7 @@ impl Info {
             system: None,
             _subscription: cx.observe(&updates, |_, _, cx| cx.notify()),
             updates,
+            jobs,
             desk,
         };
         let request = page.desk.system_info(cx);
@@ -83,7 +88,8 @@ impl Info {
             title: t(cx, "studio_info_title"),
             subtitle: t(cx, "studio_info_subtitle"),
             trouble: None,
-            actions: Vec::new(),
+            main: None,
+            others: Vec::new(),
             cards: vec![
                 Card {
                     title: t(cx, "section_about"),
@@ -145,7 +151,6 @@ impl Info {
         h_flex()
             .w_full()
             .items_start()
-            .py(theme::SPACE_3)
             .gap(theme::SPACE_5)
             .child(logo(px(72.0), window, cx))
             .child(
@@ -173,6 +178,7 @@ impl Info {
                             .pt(theme::SPACE_3)
                             .gap(theme::SPACE_2)
                             .child(check)
+                            .children(widgets::last_result(&self.jobs, JobKind::Update, cx))
                             .child(license)
                             .child(report),
                     )
@@ -183,10 +189,7 @@ impl Info {
 
     fn system_card(&self, cx: &App) -> AnyElement {
         let Some(system) = &self.system else {
-            return div()
-                .py(theme::SPACE_3)
-                .child(widgets::muted(t(cx, "chooser_loading"), cx))
-                .into_any_element();
+            return widgets::muted(t(cx, "chooser_loading"), cx).into_any_element();
         };
         let runtime = |name: &str| {
             system
@@ -218,7 +221,7 @@ impl Info {
         ];
         let cells =
             facts.map(|(key, value)| widgets::fact(label(cx, key), widgets::code(value, cx), cx));
-        widgets::facts(cells).py(theme::SPACE_2).into_any_element()
+        widgets::facts(cells).into_any_element()
     }
 
     fn links_card(&self, cx: &App) -> AnyElement {
@@ -231,15 +234,48 @@ impl Info {
             ("fork", "button_fork_repo", ProjectLink::ForkRepo),
             ("changelog", "link_changelog", ProjectLink::Changelog),
         ];
+        let c = Colors::get(cx).clone();
         let lines = links.map(|(id, key, link)| {
             let name = t(cx, key);
             let desk = self.desk.clone();
-            let open = widgets::icon_button(id, IconName::ExternalLink, name.clone())
-                .on_click(move |_, _, _| desk.open_link(link));
             let address = link.url().trim_start_matches("https://");
-            widgets::row(name, Some(address.into()), open, cx)
+            h_flex()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(name.clone())
+                .aria_description(address)
+                .tab_index(0)
+                .test_support()
+                .w_full()
+                .px(theme::SPACE_3)
+                .py(theme::SPACE_2)
+                .gap(theme::SPACE_3)
+                .rounded(theme::RADIUS)
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(|style| style.border_color(c.ink))
+                .bg(c.plate())
+                .hover(|style| style.bg(c.hover))
+                .cursor_pointer()
+                .on_click(move |_, _, _| desk.open_link(link))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(widgets::label_text(name).text_color(c.ink))
+                        .child(widgets::code(address, cx).text_color(c.muted)),
+                )
+                .child(
+                    Icon::new(IconName::ExternalLink)
+                        .small()
+                        .text_color(c.muted),
+                )
         });
-        rows(lines, cx).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .children(lines)
+            .into_any_element()
     }
 }
 
@@ -249,16 +285,12 @@ fn contributors_card(cx: &App) -> AnyElement {
             .w_full()
             .flex_wrap()
             .gap_x(theme::SPACE_4)
-            .child(
-                div()
-                    .w(px(220.0))
-                    .text_size(theme::TEXT_UI)
-                    .line_height(px(20.0))
-                    .font_weight(theme::LABEL)
-                    .child(name),
-            )
+            .child(widgets::label_text(name.into()).w(px(180.0)))
             .child(widgets::muted(t(cx, role), cx))
-            .into_any_element()
     });
-    rows(lines, cx).into_any_element()
+    v_flex()
+        .w_full()
+        .gap(px(10.0))
+        .children(lines)
+        .into_any_element()
 }
